@@ -15,7 +15,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Set, Tuple
 
 from gateway.agy_bridge import AgyBridge
 from gateway.config import COMPACT_TURN_REMINDER
@@ -105,6 +105,9 @@ class GatewayCore:
         self.event_bus = event_bus
         self.active_bridges: Dict[int, AgyBridge] = active_bridges if active_bridges is not None else {}
         self._chat_locks: Dict[int, asyncio.Lock] = chat_locks if chat_locks is not None else {}
+        self._project_bridges: Dict[str, AgyBridge] = {}
+        self._project_locks: Dict[str, asyncio.Lock] = {}
+        self._busy_projects: Set[str] = set()
         self._runtime_dir = runtime_dir or Path("runtime")
         self._turn_lock_file = turn_lock_file or (self._runtime_dir / "turn_active.lock")
         self._restart_flag_file = restart_flag_file or (self._runtime_dir / "restart.requested")
@@ -263,6 +266,12 @@ class GatewayCore:
         )
         return norm
 
+    @staticmethod
+    def _project_key(chat_id: int, project: Optional[str]) -> str:
+        """Build a canonical key scoping bridges, locks, and busy flags per (chat_id, project)."""
+        clean_proj = (project or "").strip() or "default"
+        return f"{int(chat_id)}:{clean_proj}"
+
     def get_chat_lock(self, chat_id: int) -> asyncio.Lock:
         """Return per-chat asyncio lock serializing busy checks and turn admission."""
         lock = self._chat_locks.get(chat_id)
@@ -270,6 +279,42 @@ class GatewayCore:
             lock = asyncio.Lock()
             self._chat_locks[chat_id] = lock
         return lock
+
+    def get_project_lock(self, chat_id: int, project: Optional[str]) -> asyncio.Lock:
+        """Return per-(chat_id, project) asyncio lock allowing different projects to run in parallel."""
+        pkey = self._project_key(chat_id, project)
+        lock = self._project_locks.get(pkey)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._project_locks[pkey] = lock
+        return lock
+
+    def _chat_has_busy_projects(self, chat_id: int) -> bool:
+        prefix = f"{int(chat_id)}:"
+        return any(k.startswith(prefix) for k in self._busy_projects)
+
+    def is_project_busy(self, chat_id: int, project: Optional[str] = None) -> bool:
+        """Return True if the target project is currently running a turn."""
+        session = self.session_manager.get_session(chat_id)
+        target_proj = (project or "").strip() or session.active_project or "default"
+        pkey = self._project_key(chat_id, target_proj)
+        if pkey in self._busy_projects:
+            return True
+        if target_proj in self._live_turns:
+            return True
+        # Preserve compatibility for tests/callers that set session_manager.set_busy directly.
+        if not self._chat_has_busy_projects(chat_id) and self.session_manager.is_busy(chat_id):
+            return True
+        return False
+
+    def get_running_projects(self) -> List[str]:
+        """Return sorted list of project names that currently have an active in-flight turn."""
+        running: Set[str] = set(self._live_turns.keys())
+        for pkey in self._busy_projects:
+            _, _, pname = pkey.partition(":")
+            if pname:
+                running.add(pname)
+        return sorted(running)
 
     def resolve_default_chat_id(self) -> int:
         if callable(self.default_chat_id_provider):
@@ -286,8 +331,28 @@ class GatewayCore:
         chat_id: int,
         working_dir: Optional[str],
         followup_prompt: Optional[str],
+        project: Optional[str] = None,
     ) -> AgyBridge:
-        """Return existing warm AgyBridge for chat_id or construct a new one."""
+        """Return existing warm AgyBridge for (chat_id, project) or construct a new one."""
+        clean_proj = (project or "").strip()
+        if clean_proj:
+            pkey = self._project_key(chat_id, clean_proj)
+            bridge = self._project_bridges.get(pkey)
+            if bridge is None:
+                bridge = AgyBridge(
+                    agy_bin=self.config.get_resolved_agy_bin(),
+                    default_working_dir=working_dir,
+                    timeout_seconds=self.config.agy_timeout_seconds,
+                    system_prompt=self.config.system_prompt,
+                    keep_alive=True,
+                    followup_system_prompt=followup_prompt,
+                )
+                self._project_bridges[pkey] = bridge
+            else:
+                bridge.followup_system_prompt = followup_prompt
+            self.active_bridges[chat_id] = bridge
+            return bridge
+
         bridge = self.active_bridges.get(chat_id)
         if bridge is None:
             bridge = AgyBridge(
@@ -410,25 +475,34 @@ class GatewayCore:
         )
         return msg
 
-    async def steer_turn(self, chat_id: int, instruction: str, source: str = "web") -> bool:
-        """Inject mid-flight steering guidance into the running bridge for chat_id."""
+    async def steer_turn(
+        self,
+        chat_id: int,
+        instruction: str,
+        project: Optional[str] = None,
+        source: str = "web",
+    ) -> bool:
+        """Inject mid-flight steering guidance into the running bridge for (chat_id, project)."""
         clean_inst = (instruction or "").strip()
         if not clean_inst:
             return False
-        bridge = self.active_bridges.get(chat_id)
+        session = self.session_manager.get_session(chat_id)
+        proj = (project or "").strip() or session.active_project or "default"
+        pkey = self._project_key(chat_id, proj)
+        bridge = self._project_bridges.get(pkey) or self.active_bridges.get(chat_id)
         if not bridge or not bridge.is_running():
             return False
         ok = await bridge.steer(clean_inst)
         if ok:
-            session = self.session_manager.get_session(chat_id)
-            proj = session.active_project or "default"
+            proj_meta = session.projects.get(proj) or {}
+            conv_id = proj_meta.get("conversation_id") or session.conversation_id or ""
             self.control_plane.record_message(
                 project=proj,
                 role="user",
                 content=f"[Steer] {clean_inst}",
                 source=source,
                 chat_id=chat_id,
-                conversation_id=session.conversation_id or "",
+                conversation_id=conv_id,
             )
             self.event_bus.publish(
                 event_type="turn.steer",
@@ -439,14 +513,21 @@ class GatewayCore:
             )
         return bool(ok)
 
-    async def stop_turn(self, chat_id: int, source: str = "web") -> bool:
-        """Stop the active running bridge for chat_id and clear busy state."""
-        bridge = self.active_bridges.get(chat_id)
+    async def stop_turn(
+        self,
+        chat_id: int,
+        project: Optional[str] = None,
+        source: str = "web",
+    ) -> bool:
+        """Stop the active running bridge for (chat_id, project) and clear its busy state."""
+        session = self.session_manager.get_session(chat_id)
+        proj = (project or "").strip() or session.active_project or "default"
+        pkey = self._project_key(chat_id, proj)
+        bridge = self._project_bridges.get(pkey) or self.active_bridges.get(chat_id)
         if bridge:
             await bridge.stop()
-        session = self.session_manager.get_session(chat_id)
-        proj = session.active_project or "default"
-        self.session_manager.set_busy(chat_id, False)
+        self._busy_projects.discard(pkey)
+        self.session_manager.set_busy(chat_id, self._chat_has_busy_projects(chat_id))
         self.event_bus.publish(
             event_type="turn.cancelled",
             project=proj,
@@ -527,9 +608,7 @@ class GatewayCore:
         name: str,
         source: str = "system",
     ) -> Tuple[bool, str]:
-        """Switch active project for chat_id cleanly."""
-        if self.session_manager.is_busy(chat_id):
-            return False, "A turn is currently running"
+        """Switch active project for chat_id cleanly (allowed even while other projects run)."""
         session = self.session_manager.get_session(chat_id)
         if name not in session.projects:
             proj = self.control_plane.get_project(name)
@@ -627,9 +706,12 @@ class GatewayCore:
 
     async def reset_conversation(self, chat_id: int, source: str = "web") -> Tuple[bool, str]:
         """Reset conversation_id and active stats for active project safely."""
-        if self.session_manager.is_busy(chat_id):
+        session = self.session_manager.get_session(chat_id)
+        active_proj = session.active_project or "default"
+        if self.is_project_busy(chat_id, active_proj):
             return False, "A turn is currently running"
-        bridge = self.active_bridges.get(chat_id)
+        pkey = self._project_key(chat_id, active_proj)
+        bridge = self._project_bridges.get(pkey) or self.active_bridges.get(chat_id)
         if bridge and bridge.is_running():
             await bridge.stop()
         try:
@@ -706,18 +788,19 @@ class GatewayCore:
         source: str = "web",
     ) -> Tuple[bool, str]:
         """Delete a project from SessionManager and ControlPlaneDB safely."""
-        if self.session_manager.is_busy(chat_id):
-            return False, "A turn is currently running"
         clean_name = (name or "").strip()
         if not clean_name:
             return False, "Project name cannot be empty"
+        if self.is_project_busy(chat_id, clean_name):
+            return False, "A turn is currently running"
         sess = self.session_manager.get_session(chat_id)
         in_session = clean_name in sess.projects
         in_cp = self.control_plane.get_project(clean_name) is not None
         if not in_session and not in_cp:
             return False, f"Project '{clean_name}' not found"
-        if sess.active_project == clean_name:
-            bridge = self.active_bridges.get(chat_id)
+        if sess.active_project == clean_name or self._project_key(chat_id, clean_name) in self._project_bridges:
+            pkey = self._project_key(chat_id, clean_name)
+            bridge = self._project_bridges.pop(pkey, None) or self.active_bridges.get(chat_id)
             if bridge and bridge.is_running():
                 await bridge.stop()
         if in_session:
@@ -837,12 +920,14 @@ class GatewayCore:
         source: str = "web",
     ) -> AsyncIterator[Dict[str, Any]]:
         """Execute a shared streaming turn, persisting messages and broadcasting to EventBus."""
-        async with self.get_chat_lock(chat_id):
+        session = self.session_manager.get_session(chat_id)
+        target_proj = (project or "").strip() or session.active_project or "default"
+        pkey = self._project_key(chat_id, target_proj)
+        async with self.get_project_lock(chat_id, target_proj):
             session = self.session_manager.get_session(chat_id)
-            if session.is_busy:
-                raise RuntimeError("Session is currently busy. Use Steer or Stop first.")
+            if self.is_project_busy(chat_id, target_proj):
+                raise RuntimeError(f"Project '{target_proj}' is currently busy. Use Steer or Stop first.")
 
-            target_proj = (project or "").strip() or session.active_project or "default"
             if target_proj not in session.projects:
                 cp_proj = self.control_plane.get_project(target_proj)
                 target_path = (cp_proj or {}).get("path") or self.config.agy_working_dir or os.getcwd()
@@ -851,6 +936,7 @@ class GatewayCore:
                 self.session_manager.open_project(chat_id, target_proj)
 
             session = self.session_manager.get_session(chat_id)
+            self._busy_projects.add(pkey)
             self.session_manager.set_busy(chat_id, True)
             self.active_prompt_count += 1
             self.write_turn_lock()
@@ -858,13 +944,15 @@ class GatewayCore:
         turn_trace_id = generate_trace_id()
         turn_span_id = generate_span_id()
         start_ts = time.time()
+        proj_meta = (session.projects or {}).get(target_proj) or {}
+        proj_conv_id = proj_meta.get("conversation_id") or None
         effective_model = session.model or self.config.default_model or None
         effective_effort = session.effort or self.config.default_effort or None
         effective_perm = session.get_permission_preset(
             project_name=target_proj,
             default=getattr(self.config, "default_permission_preset", "auto"),
         )
-        effective_dir = session.active_path() or self.config.agy_working_dir or None
+        effective_dir = proj_meta.get("path") or self.config.agy_working_dir or None
         followup_prompt = (
             COMPACT_TURN_REMINDER
             if (self.config.system_prompt and self.config.system_prompt.strip())
@@ -876,7 +964,7 @@ class GatewayCore:
             text=prompt,
             source=source,
             chat_id=chat_id,
-            conversation_id=session.conversation_id or "",
+            conversation_id=proj_conv_id or "",
             turn_id=turn_trace_id,
         )
         ev_start = self.event_bus.publish(
@@ -890,14 +978,14 @@ class GatewayCore:
         self._update_live_turn_from_event(ev_start)
         yield {"type": "start", "project": target_proj, "model": effective_model or "default"}
 
-        bridge = self.get_or_create_bridge(chat_id, effective_dir, followup_prompt)
+        bridge = self.get_or_create_bridge(chat_id, effective_dir, followup_prompt, project=target_proj)
         final_text = ""
         dur_sec = 0.0
         usage_stats: Dict[str, Any] = {}
         tools_used: List[str] = []
         turn_status = "SUCCESS"
         turn_error = ""
-        conv_id = session.conversation_id or ""
+        conv_id = proj_conv_id or ""
 
         try:
             net_info = await asyncio.to_thread(
@@ -912,7 +1000,7 @@ class GatewayCore:
             }
             async for event in bridge.run_streaming(
                 prompt=prompt,
-                conversation_id=session.conversation_id,
+                conversation_id=proj_conv_id,
                 working_dir=effective_dir,
                 model=effective_model,
                 effort=effective_effort,
@@ -922,7 +1010,7 @@ class GatewayCore:
                 if event.type == "init":
                     if event.conversation_id:
                         conv_id = event.conversation_id
-                        self.session_manager.set_conversation_id(chat_id, conv_id)
+                        self.session_manager.set_conversation_id(chat_id, conv_id, project_name=target_proj)
                     self.event_bus.publish(
                         event_type="turn.init",
                         project=target_proj,
@@ -982,7 +1070,7 @@ class GatewayCore:
                         final_text = event.response
                     if event.conversation_id:
                         conv_id = event.conversation_id
-                        self.session_manager.set_conversation_id(chat_id, conv_id)
+                        self.session_manager.set_conversation_id(chat_id, conv_id, project_name=target_proj)
                     dur_sec = float(event.duration_seconds or 0.0)
                     usage_stats = event.usage or {}
                     if event.status == "ERROR":
@@ -1028,8 +1116,9 @@ class GatewayCore:
                 turn_tokens=usage_stats.get("total_tokens"),
                 turn_thinking=usage_stats.get("thinking_tokens"),
                 turn_duration=dur_sec,
+                project_name=target_proj,
             )
-            active_stats = self.session_manager.get_active_stats(chat_id)
+            active_stats = self.session_manager.get_active_stats(chat_id, project_name=target_proj)
             reply_meta: Dict[str, Any] = {
                 "model": effective_model or "default",
                 "effort": effective_effort or "default",
@@ -1097,7 +1186,8 @@ class GatewayCore:
                 if len(self._closed_turn_ids) > 256:
                     del self._closed_turn_ids[:-128]
             self._live_turns.pop(target_proj, None)
-            self.session_manager.set_busy(chat_id, False)
+            self._busy_projects.discard(pkey)
+            self.session_manager.set_busy(chat_id, self._chat_has_busy_projects(chat_id))
             self.active_prompt_count = max(0, self.active_prompt_count - 1)
             self.clear_turn_lock_if_idle()
             if (

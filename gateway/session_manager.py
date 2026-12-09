@@ -246,11 +246,17 @@ class SessionManager:
         """Alias for reset_conversation."""
         return self.reset_conversation(chat_id)
 
-    def set_conversation_id(self, chat_id: int, conversation_id: Optional[str]) -> None:
-        """Record the active agy conversation ID for the current active project."""
+    def set_conversation_id(
+        self,
+        chat_id: int,
+        conversation_id: Optional[str],
+        project_name: Optional[str] = None,
+    ) -> None:
+        """Record the active agy conversation ID for the target (or active) project."""
         session = self.get_session(chat_id)
-        if session.active_project and session.active_project in session.projects:
-            proj = session.projects[session.active_project]
+        pname = (project_name or "").strip() or session.active_project
+        if pname and pname in session.projects:
+            proj = session.projects[pname]
             if proj.get("conversation_id") != conversation_id:
                 proj["conversation_id"] = conversation_id
                 if "stats" not in proj or not isinstance(proj["stats"], dict):
@@ -273,11 +279,13 @@ class SessionManager:
         turn_duration: Optional[float] = None,
         session_total_tokens: Optional[int] = None,
         session_total_thinking: Optional[int] = None,
+        project_name: Optional[str] = None,
         **kwargs: Any,
     ) -> None:
         """Record per-turn metrics and update cumulative session stats."""
         session = self.get_session(chat_id)
-        if not session.active_project or session.active_project not in session.projects:
+        pname = (project_name or "").strip() or session.active_project
+        if not pname or pname not in session.projects:
             return
 
         if turn_tokens is None and "total_tokens" in kwargs:
@@ -287,7 +295,7 @@ class SessionManager:
         if turn_duration is None and "duration_seconds" in kwargs:
             turn_duration = kwargs["duration_seconds"]
 
-        proj = session.projects[session.active_project]
+        proj = session.projects[pname]
         if "stats" not in proj or not isinstance(proj["stats"], dict):
             proj["stats"] = {
                 "total_turns": 0,
@@ -322,11 +330,12 @@ class SessionManager:
         session.last_active_at = time.time()
         self.save()
 
-    def get_active_stats(self, chat_id: int) -> Dict[str, Any]:
-        """Get cumulative stats for current active project session."""
+    def get_active_stats(self, chat_id: int, project_name: Optional[str] = None) -> Dict[str, Any]:
+        """Get cumulative stats for the target (or current active) project session."""
         session = self.get_session(chat_id)
-        if session.active_project and session.active_project in session.projects:
-            proj = session.projects[session.active_project]
+        pname = (project_name or "").strip() or session.active_project
+        if pname and pname in session.projects:
+            proj = session.projects[pname]
             stats = proj.get("stats")
             if isinstance(stats, dict):
                 return dict(stats)

@@ -283,3 +283,63 @@ async def test_core_get_live_turn_tracks_in_flight_tools_and_clears(tmp_path: Pa
     await asyncio.wait_for(task, timeout=3.0)
     await asyncio.sleep(0.05)
     assert bot.core.get_live_turn("demoapp") is None
+
+
+@pytest.mark.asyncio
+async def test_core_concurrent_multi_project_turns_and_isolated_busy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bot = _make_bot(tmp_path)
+    dir_a = tmp_path / "proj_a"
+    dir_b = tmp_path / "proj_b"
+    dir_c = tmp_path / "proj_c"
+    for d in (dir_a, dir_b, dir_c):
+        d.mkdir()
+    bot.core.create_project(100, "proj_a", str(dir_a))
+    bot.core.create_project(100, "proj_b", str(dir_b))
+    bot.core.create_project(100, "proj_c", str(dir_c))
+
+    started = {"proj_a": asyncio.Event(), "proj_b": asyncio.Event()}
+    release = {"proj_a": asyncio.Event(), "proj_b": asyncio.Event()}
+
+    async def parallel_stream(self, prompt, **kwargs):
+        proj = "proj_a" if str(self.default_working_dir).endswith("proj_a") else "proj_b"
+        yield AgyEvent(type="init", conversation_id=f"conv-{proj}")
+        started[proj].set()
+        await release[proj].wait()
+        yield AgyEvent(type="result", response=f"Done {proj}", duration_seconds=0.1)
+
+    monkeypatch.setattr(AgyBridge, "run_streaming", parallel_stream)
+
+    _qa, task_a = bot.core.start_background_turn(100, "proj_a", "Run A", source="web")
+    await asyncio.wait_for(started["proj_a"].wait(), timeout=3.0)
+
+    # Switching to proj_b while proj_a is running must succeed
+    ok_open, err_open = bot.core.open_project(100, "proj_b", source="web")
+    assert ok_open is True and err_open == ""
+
+    # Starting proj_b while proj_a is running must run in parallel
+    _qb, task_b = bot.core.start_background_turn(100, "proj_b", "Run B", source="web")
+    await asyncio.wait_for(started["proj_b"].wait(), timeout=3.0)
+
+    assert set(bot.core.get_running_projects()) == {"proj_a", "proj_b"}
+    assert bot.core.is_project_busy(100, "proj_a") is True
+    assert bot.core.is_project_busy(100, "proj_b") is True
+    assert bot.core.is_project_busy(100, "proj_c") is False
+
+    # Same-project duplicate turn is still blocked
+    q_dup, task_dup = bot.core.start_background_turn(100, "proj_a", "Dup A", source="web")
+    await asyncio.wait_for(task_dup, timeout=3.0)
+    dup_ev = await q_dup.get()
+    assert dup_ev is not None and dup_ev.get("type") == "error"
+
+    release["proj_a"].set()
+    release["proj_b"].set()
+    await asyncio.wait_for(asyncio.gather(task_a, task_b), timeout=3.0)
+    await asyncio.sleep(0.05)
+
+    assert bot.core.get_running_projects() == []
+    assert bot.core.is_project_busy(100, "proj_a") is False
+    assert bot.core.is_project_busy(100, "proj_b") is False
+    # Conversation IDs stay isolated per project
+    sess = bot.session_manager.get_session(100)
+    assert sess.projects["proj_a"]["conversation_id"] == "conv-proj_a"
+    assert sess.projects["proj_b"]["conversation_id"] == "conv-proj_b"

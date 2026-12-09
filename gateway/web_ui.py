@@ -488,7 +488,8 @@ class WebUIServer:
             "tts_voice_en": tts_voice_en,
             "tts_voices": {"zh": VOICE_OPTIONS_ZH, "en": VOICE_OPTIONS_EN},
             "usage": usage,
-            "busy": bool(session.is_busy) if session else False,
+            "busy": self.bot.core.is_project_busy(chat_id, session.active_project if session else "") if chat_id else False,
+            "running_projects": self.bot.core.get_running_projects() if hasattr(self.bot, "core") else [],
             "live_turn": self.bot.core.get_live_turn((session.active_project or "") if session else ""),
             "telegram_sync_mode": self.bot.core.get_telegram_sync_mode(),
             "privacy_mode": self.bot.core.is_privacy_mode(),
@@ -660,10 +661,9 @@ class WebUIServer:
             return web.json_response({"ok": False, "error": "No active chat_id configured"}, status=400)
 
         req_proj = str((body or {}).get("project") or "").strip()
-        session = self.bot.session_manager.get_session(chat_id)
-        if session.is_busy:
+        if self.bot.core.is_project_busy(chat_id, req_proj):
             return web.json_response(
-                {"ok": False, "error": "Session is currently busy. Use Steer or Stop first."},
+                {"ok": False, "error": "This project is currently busy. Use Steer or Stop first."},
                 status=409,
             )
 
@@ -895,12 +895,13 @@ class WebUIServer:
         except Exception:
             return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
         inst = str((body or {}).get("instruction") or "").strip()
+        req_proj = str((body or {}).get("project") or "").strip()
         if not inst:
             return web.json_response({"ok": False, "error": "Instruction cannot be empty"}, status=400)
         chat_id = self._default_chat_id()
         if not chat_id:
             return web.json_response({"ok": False, "error": "No active chat session"}, status=400)
-        ok = await self.bot.core.steer_turn(chat_id, inst, source="web")
+        ok = await self.bot.core.steer_turn(chat_id, inst, project=req_proj, source="web")
         if ok:
             return web.json_response({"ok": True})
         return web.json_response({"ok": False, "error": "No active running turn to steer"}, status=409)
@@ -909,9 +910,16 @@ class WebUIServer:
         denied = self._require_auth_or_401(request)
         if denied is not None:
             return denied
+        req_proj = ""
+        try:
+            body = await request.json()
+            if isinstance(body, dict):
+                req_proj = str(body.get("project") or "").strip()
+        except Exception:
+            pass
         chat_id = self._default_chat_id()
         if chat_id:
-            await self.bot.core.stop_turn(chat_id, source="web")
+            await self.bot.core.stop_turn(chat_id, project=req_proj, source="web")
         return web.json_response({"ok": True})
 
     async def _handle_reports_list(self, request: web.Request) -> web.Response:

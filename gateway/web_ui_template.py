@@ -1414,6 +1414,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       isStreaming: false,
       data: null,
       pendingAttachments: [],
+      runningProjects: new Set(),
+      projectsList: [],
     }};
 
     function syncTopbarHeight() {{
@@ -1857,13 +1859,40 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
     }}
 
+    function renderChatProjectSelectOptions() {{
+      const projects = state.projectsList || [];
+      const chatSel = document.getElementById("chat-project-select");
+      if (!chatSel) return;
+      const chatOpts = projects.map((p) => {{
+        let label = p.name;
+        if (state.runningProjects.has(p.name)) {{
+          label = `⏳ ${{p.name}} (running)`;
+        }} else if (p.status === "paused") {{
+          label = `⏸️ ${{p.name}} (paused)`;
+        }} else if (p.status === "stopped") {{
+          label = `⏹️ ${{p.name}} (stopped)`;
+        }}
+        return `<option value="${{esc(p.name)}}">${{esc(label)}}</option>`;
+      }}).join("");
+      chatSel.innerHTML = chatOpts || '<option value="default">default</option>';
+      if (state.activeProject && projects.some((p) => p.name === state.activeProject)) {{
+        chatSel.value = state.activeProject;
+      }} else if (projects[0]) {{
+        state.activeProject = projects[0].name;
+        chatSel.value = state.activeProject;
+      }}
+    }}
+
     function renderAll(res) {{
+      state.runningProjects = new Set(res.running_projects || []);
+      state.projectsList = res.projects || [];
+      const runningCount = state.runningProjects.size;
       const pill = document.getElementById("global-busy-pill");
-      pill.textContent = res.busy ? "Busy" : "Idle";
-      pill.classList.toggle("busy", !!res.busy);
+      pill.textContent = runningCount > 0 ? `${{runningCount}} Running` : (res.busy ? "Busy" : "Idle");
+      pill.classList.toggle("busy", !!(res.busy || runningCount > 0));
       const busyDot = document.getElementById("menu-busy-dot");
       if (busyDot) {{
-        busyDot.classList.toggle("active", !!res.busy);
+        busyDot.classList.toggle("active", !!(res.busy || runningCount > 0));
       }}
 
       const syncMode = res.telegram_sync_mode || "summary";
@@ -1975,16 +2004,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       document.getElementById("board-events").innerHTML = evHtml;
 
       const opts = projects.map((p) => `<option value="${{esc(p.name)}}">${{esc(p.name)}} (${{esc(p.status)}})</option>`).join("");
-      const chatSel = document.getElementById("chat-project-select");
       const schedSel = document.getElementById("sched-project");
-      chatSel.innerHTML = opts || '<option value="default">default</option>';
       schedSel.innerHTML = opts || '<option value="default">default</option>';
-      if (state.activeProject && projects.some((p) => p.name === state.activeProject)) {{
-        chatSel.value = state.activeProject;
-      }} else if (projects[0]) {{
-        state.activeProject = projects[0].name;
-        chatSel.value = state.activeProject;
-      }}
+      renderChatProjectSelectOptions();
 
       document.getElementById("digest-summary").innerHTML = `
         <strong>Projects:</strong> ${{counts.total ?? 0}} total (${{counts.active ?? 0}} active) ·
@@ -2820,11 +2842,13 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       const val = e.target.value;
       state.activeProject = val;
       state.filesPath = "";
+      clearActiveTurnUi();
       try {{
         await apiFetch(`/api/projects/${{encodeURIComponent(val)}}/open`, {{ method: "POST", body: "{{}}" }});
       }} catch (err) {{ /* non-fatal */ }}
       if (state.activeTab === "chat") {{
         setHashRoute("chat", val);
+        refreshState();
       }} else if (state.activeTab === "files") {{
         loadFiles("");
       }} else if (state.activeTab === "skills") {{
@@ -3258,13 +3282,19 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       const inst = window.prompt("Steer instruction for running turn:");
       if (!inst) return;
       try {{
-        await apiFetch("/api/chat/steer", {{ method: "POST", body: JSON.stringify({{ instruction: inst }}) }});
+        await apiFetch("/api/chat/steer", {{
+          method: "POST",
+          body: JSON.stringify({{ instruction: inst, project: state.activeProject || "" }}),
+        }});
         toast("Steering injected");
       }} catch (err) {{ toast(err.message); }}
     }});
     document.getElementById("btn-chat-stop").addEventListener("click", async () => {{
       try {{
-        await apiFetch("/api/chat/stop", {{ method: "POST", body: "{{}}" }});
+        await apiFetch("/api/chat/stop", {{
+          method: "POST",
+          body: JSON.stringify({{ project: state.activeProject || "" }}),
+        }});
         toast("Stop requested");
       }} catch (err) {{ toast(err.message); }}
     }});
@@ -3348,6 +3378,10 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               ev.type === "turn.tool" ||
               ev.type === "turn.delta"
             ) {{
+              if (ev.type === "turn.start" && ev.project) {{
+                state.runningProjects.add(ev.project);
+                renderChatProjectSelectOptions();
+              }}
               if (state.activeTab === "chat" && !state.isStreaming && (!ev.project || ev.project === state.activeProject)) {{
                 const cur = activeTurnData || {{
                   turn_id: ev.turn_id || "",
@@ -3382,7 +3416,13 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               (ev.type === "message.user" && ev.source !== "web")
             ) {{
               if (ev.type === "turn.done" || ev.type === "turn.error" || ev.type === "turn.cancelled") {{
-                clearActiveTurnUi();
+                if (ev.project) {{
+                  state.runningProjects.delete(ev.project);
+                  renderChatProjectSelectOptions();
+                }}
+                if (!ev.project || ev.project === state.activeProject) {{
+                  clearActiveTurnUi();
+                }}
               }}
               if (state.activeTab === "chat" && !state.isStreaming && (!ev.project || ev.project === state.activeProject)) {{
                 loadChatHistory();
