@@ -192,8 +192,8 @@ Decoupling `GatewayCore` enables an optional `TELEGRAM_MODE` setting in future r
 
 ### Phase B: Extract Shared `GatewayCore` & `TurnRunner`
 1. Create `gateway/core.py` encapsulating `TurnRunner` (chat locking, `AgyBridge` pool, steering/stop, protocol extraction, artifact saving, `traces.jsonl` logging, and `messages` persistence) and `ControlService` (project & schedule operations).
-2. Refactor `gateway/bot.py` and `gateway/web_ui.py` to delegate all execution and control actions to `GatewayCore`, eliminating duplicated `AgyBridge` loops.
-3. Keep all 227+ existing unit and integration tests passing without regressions.
+2. Refactor `gateway/bot.py` and `gateway/web_ui.py` to delegate all execution and control actions to `GatewayCore`, eliminating duplicated `AgyBridge` loops. Web UI `POST /api/chat/send` streams from `GatewayCore.start_background_turn(...)` over a bounded queue so mobile browser backgrounding or SSE drops never cancel an in-flight turn or interrupt Telegram sync, while the SPA auto-reconnects `/api/events` and refreshes history on `visibilitychange`.
+3. Keep all 231+ existing unit and integration tests passing without regressions.
 
 ### Phase C: Rich-Text Web Cockpit & Channel Modes
 1. Upgrade `gateway/web_ui_template.py` with full Markdown/code-highlighting/table rendering, inline `[AGY_ACTIONS]` clickable buttons, inline report/media previews, Model/Effort/Permission/Usage controls, file upload, and spoken `[AGY_VOICE]` playback.

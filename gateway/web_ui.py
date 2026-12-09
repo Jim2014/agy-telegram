@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
+import aiohttp
 from aiohttp import web
 
 from gateway.lan_media import _normalize_public_host, detect_lan_ip, detect_tailscale_ip
@@ -567,17 +568,21 @@ class WebUIServer:
             except Exception:
                 pass
 
+        ev_queue, _turn_task = self.bot.core.start_background_turn(
+            chat_id=chat_id,
+            project=req_proj,
+            prompt=prompt,
+            source="web",
+        )
         keepalive_task = asyncio.create_task(_keepalive_loop())
         try:
-            async for ev in self.bot.core.run_streaming_turn(
-                chat_id=chat_id,
-                project=req_proj,
-                prompt=prompt,
-                source="web",
-            ):
+            while True:
+                ev = await ev_queue.get()
+                if ev is None:
+                    break
                 await emit(ev)
-        except RuntimeError as e:
-            await emit({"type": "error", "error": str(e)})
+        except (ConnectionResetError, OSError, aiohttp.ClientConnectionError, asyncio.CancelledError):
+            logger.info("Web UI client disconnected mid-turn; background turn continues to completion")
         except Exception as e:
             logger.error("Web UI chat send error: %s", e, exc_info=True)
             try:

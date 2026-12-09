@@ -826,6 +826,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       const toolNodes = new Map();
       let fallbackToolIdx = 0;
       let accText = "";
+      let streamStarted = false;
       try {{
         const resp = await fetch("/api/chat/send", {{
           method: "POST",
@@ -841,6 +842,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           const errJson = await resp.json().catch(() => ({{}}));
           throw new Error(errJson.error || ("HTTP " + resp.status));
         }}
+        streamStarted = true;
 
         const reader = resp.body.getReader();
         const decoder = new TextDecoder();
@@ -897,8 +899,12 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         }}
       }} catch (err) {{
         isFinished = true;
-        sStat.textContent = "⚠️ Error";
-        toast(err.message);
+        if (streamStarted) {{
+          sStat.textContent = "🔄 Reconnecting (turn still running on server)...";
+        }} else {{
+          sStat.textContent = "⚠️ Error";
+          toast(err.message);
+        }}
       }} finally {{
         isFinished = true;
         clearInterval(timerId);
@@ -1025,8 +1031,13 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }});
 
     let eventSource = null;
+    let eventReconnectTimer = null;
     function connectEventStream() {{
       if (eventSource || typeof EventSource === "undefined") return;
+      if (eventReconnectTimer) {{
+        clearTimeout(eventReconnectTimer);
+        eventReconnectTimer = null;
+      }}
       try {{
         eventSource = new EventSource("/api/events", {{ withCredentials: true }});
         eventSource.onmessage = (msg) => {{
@@ -1035,7 +1046,11 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             if (!ev || ev.type === "connected") return;
             if (ev.type === "project.updated" || ev.type === "schedule.updated" || ev.type === "notification") {{
               refreshState();
-            }} else if ((ev.type === "message.user" || ev.type === "turn.done" || ev.type === "turn.error") && ev.source !== "web") {{
+            }} else if (
+              ev.type === "turn.done" ||
+              ev.type === "turn.error" ||
+              (ev.type === "message.user" && ev.source !== "web")
+            ) {{
               if (state.activeTab === "chat" && !state.isStreaming && (!ev.project || ev.project === state.activeProject)) {{
                 loadChatHistory();
               }}
@@ -1048,9 +1063,25 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             eventSource.close();
             eventSource = null;
           }}
+          if (!eventReconnectTimer) {{
+            eventReconnectTimer = setTimeout(() => {{
+              eventReconnectTimer = null;
+              if (state.data) connectEventStream();
+            }}, 3000);
+          }}
         }};
       }} catch (e) {{}}
     }}
+
+    document.addEventListener("visibilitychange", () => {{
+      if (document.visibilityState === "visible" && state.data) {{
+        if (!eventSource) connectEventStream();
+        refreshState();
+        if (state.activeTab === "chat" && !state.isStreaming) {{
+          loadChatHistory();
+        }}
+      }}
+    }});
 
     refreshState().then(() => {{
       applyHashRoute();

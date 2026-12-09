@@ -92,6 +92,7 @@ class GatewayCore:
         self._turn_lock_file = turn_lock_file or (self._runtime_dir / "turn_active.lock")
         self.default_chat_id_provider = default_chat_id_provider
         self.active_prompt_count: int = 0
+        self._active_turn_tasks: Dict[int, asyncio.Task] = {}
 
     def get_chat_lock(self, chat_id: int) -> asyncio.Lock:
         """Return per-chat asyncio lock serializing busy checks and turn admission."""
@@ -679,3 +680,47 @@ class GatewayCore:
                 metadata={"source": source, "conversation_id": conv_id},
                 trace_file=Path(getattr(self.config, "traces_file", "runtime/traces.jsonl")),
             )
+
+    def start_background_turn(
+        self,
+        chat_id: int,
+        project: str,
+        prompt: str,
+        source: str = "web",
+    ) -> Tuple[asyncio.Queue[Optional[Dict[str, Any]]], asyncio.Task]:
+        """Run a streaming turn in a detached background task feeding a bounded event queue."""
+        ev_queue: asyncio.Queue[Optional[Dict[str, Any]]] = asyncio.Queue(maxsize=256)
+
+        def _enqueue(item: Optional[Dict[str, Any]]) -> None:
+            if ev_queue.full():
+                try:
+                    ev_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                ev_queue.put_nowait(item)
+            except asyncio.QueueFull:
+                pass
+
+        async def _driver() -> None:
+            try:
+                async for ev in self.run_streaming_turn(
+                    chat_id=chat_id,
+                    project=project,
+                    prompt=prompt,
+                    source=source,
+                ):
+                    _enqueue(ev)
+            except RuntimeError as e:
+                _enqueue({"type": "error", "error": str(e)})
+            except Exception as e:
+                logger.error("Background turn error for chat %s: %s", chat_id, e, exc_info=True)
+                _enqueue({"type": "error", "error": str(e)})
+            finally:
+                _enqueue(None)
+                if self._active_turn_tasks.get(chat_id) is asyncio.current_task():
+                    self._active_turn_tasks.pop(chat_id, None)
+
+        task = asyncio.create_task(_driver())
+        self._active_turn_tasks[chat_id] = task
+        return ev_queue, task

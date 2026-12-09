@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import stat
@@ -230,4 +231,75 @@ async def test_web_ui_shared_chat_sse_and_token_generation(web_bot: AgyTelegramB
                 assert hist["messages"][0]["text"] == "Say hello"
                 assert hist["messages"][1]["text"] == "Hello from Web SSE"
     finally:
+        await web_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_web_ui_client_disconnect_mid_turn_completes_and_syncs_telegram(
+    web_bot: AgyTelegramBot,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    proj_dir = tmp_path / "demoapp"
+    proj_dir.mkdir()
+    web_bot.session_manager.create_project(100, "demoapp", str(proj_dir))
+    web_bot.control_plane.register_project("demoapp", str(proj_dir), chat_id=100)
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_stream(self, prompt, **kwargs):
+        yield AgyEvent(type="init", conversation_id="conv-disconnect-1")
+        started.set()
+        await release.wait()
+        yield AgyEvent(type="text_delta", text_delta="Completed after disconnect")
+        yield AgyEvent(
+            type="result",
+            response="Completed after disconnect",
+            duration_seconds=2.0,
+            usage={"total_tokens": 55},
+        )
+
+    monkeypatch.setattr(AgyBridge, "run_streaming", slow_stream)
+
+    port = await web_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            async with client.post(f"{base_url}/api/auth", json={"token": "test-secret-token"}) as resp:
+                assert resp.status == 200
+
+            resp = await client.post(
+                f"{base_url}/api/chat/send",
+                json={"project": "demoapp", "prompt": "Disconnect test"},
+            )
+            assert resp.status == 200
+            first_line = await asyncio.wait_for(resp.content.readline(), timeout=3.0)
+            assert b"start" in first_line
+            await asyncio.wait_for(started.wait(), timeout=3.0)
+            # Simulate mobile browser tab going to background / TCP disconnect
+            resp.close()
+
+        # Turn must remain running on server while client is gone
+        assert web_bot.session_manager.is_busy(100) is True
+        turn_task = web_bot.core._active_turn_tasks.get(100)
+        assert turn_task is not None and not turn_task.done()
+
+        # Let the model finish after disconnect
+        release.set()
+        await asyncio.wait_for(turn_task, timeout=5.0)
+        # Allow EventBus -> Telegram sync listener task to flush
+        await asyncio.sleep(0.05)
+
+        assert web_bot.session_manager.is_busy(100) is False
+        msgs = web_bot.control_plane.list_messages(project="demoapp", limit=10)
+        assert len(msgs) == 2
+        assert msgs[0]["role"] == "user" and msgs[0]["content"] == "Disconnect test"
+        assert msgs[1]["role"] == "assistant" and msgs[1]["content"] == "Completed after disconnect"
+
+        assert web_bot.client.send_message.await_count >= 1
+        tg_texts = [c[1]["text"] for c in web_bot.client.send_message.call_args_list]
+        assert any("Web Turn" in t and "Completed after disconnect" in t for t in tg_texts)
+    finally:
+        release.set()
         await web_bot.web_ui.stop()
