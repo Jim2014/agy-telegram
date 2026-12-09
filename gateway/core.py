@@ -93,7 +93,9 @@ class GatewayCore:
         chat_locks: Optional[Dict[int, asyncio.Lock]] = None,
         runtime_dir: Optional[Path] = None,
         turn_lock_file: Optional[Path] = None,
+        restart_flag_file: Optional[Path] = None,
         default_chat_id_provider: Optional[Callable[[], Optional[int]]] = None,
+        on_restart_requested: Optional[Callable[[], None]] = None,
     ) -> None:
         self.config = config
         self.session_manager = session_manager
@@ -104,7 +106,9 @@ class GatewayCore:
         self._chat_locks: Dict[int, asyncio.Lock] = chat_locks if chat_locks is not None else {}
         self._runtime_dir = runtime_dir or Path("runtime")
         self._turn_lock_file = turn_lock_file or (self._runtime_dir / "turn_active.lock")
+        self._restart_flag_file = restart_flag_file or (self._runtime_dir / "restart.requested")
         self.default_chat_id_provider = default_chat_id_provider
+        self._on_restart_requested = on_restart_requested
         self.active_prompt_count: int = 0
         self._active_turn_tasks: Dict[int, asyncio.Task] = {}
 
@@ -717,6 +721,25 @@ class GatewayCore:
             self.session_manager.set_busy(chat_id, False)
             self.active_prompt_count = max(0, self.active_prompt_count - 1)
             self.clear_turn_lock_if_idle()
+            if (
+                self.active_prompt_count == 0
+                and self._restart_flag_file.is_file()
+                and callable(self._on_restart_requested)
+            ):
+                try:
+                    self._restart_flag_file.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                restart_cb = self._on_restart_requested
+
+                async def _delayed_restart() -> None:
+                    try:
+                        await asyncio.sleep(0.35)
+                        restart_cb()
+                    except Exception as exc:
+                        logger.error("Deferred restart callback error: %s", exc)
+
+                asyncio.create_task(_delayed_restart())
             log_trace_span(
                 trace_id=turn_trace_id,
                 span_id=turn_span_id,

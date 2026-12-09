@@ -187,3 +187,41 @@ def test_config_load_parses_link_only_privacy_mode(tmp_path: Path) -> None:
     )
     cfg2 = Config.load(env_path=env_file)
     assert cfg2.telegram_sync_web_turns == "link_only"
+
+
+@pytest.mark.asyncio
+async def test_core_web_turn_triggers_deferred_restart_flag(tmp_path: Path, monkeypatch) -> None:
+    cfg = Config(
+        bot_token="123456789:ABCdefGHIjklMNOpqrsTUVwxyz",
+        allowed_chat_ids={100},
+        agy_working_dir=str(tmp_path),
+        sessions_file=str(tmp_path / "sessions.json"),
+        pairing_file=str(tmp_path / "pairing.json"),
+        traces_file=str(tmp_path / "traces.jsonl"),
+        schedules_file=str(tmp_path / "schedules.json"),
+        control_plane_db=str(tmp_path / "control_plane.db"),
+        bus_socket_path=str(tmp_path / "bus.sock"),
+        log_file=str(tmp_path / "gateway.log"),
+        error_log_file=str(tmp_path / "errors.log"),
+        lan_media_store_file=str(tmp_path / "lan_media.json"),
+        web_ui_enabled=True,
+        web_ui_bind="127.0.0.1",
+        web_ui_port=0,
+        web_ui_token="tok-restart",
+        web_ui_token_file=str(tmp_path / "web_ui_token.txt"),
+    )
+    bot = AgyTelegramBot(cfg)
+    called: list[str] = []
+    bot.core._on_restart_requested = lambda: called.append("restarted")
+    bot._restart_flag_file.write_text("", encoding="utf-8")
+
+    async def quick_stream(self, prompt, **kwargs):
+        yield AgyEvent(type="init", conversation_id="conv-rst-1")
+        yield AgyEvent(type="result", response="Restart ready", duration_seconds=0.2)
+
+    monkeypatch.setattr(AgyBridge, "run_streaming", quick_stream)
+    events = [ev async for ev in bot.core.run_streaming_turn(100, "default", "Check restart", source="web")]
+    assert any(ev["type"] == "done" for ev in events)
+    assert bot._restart_flag_file.exists() is False
+    await asyncio.sleep(0.45)
+    assert called == ["restarted"]

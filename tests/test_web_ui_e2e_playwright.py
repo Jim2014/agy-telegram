@@ -152,7 +152,7 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
             page.on("console", _on_console)
 
             try:
-                # Flow 1: Auth overlay -> unlock -> Board renders cleanly
+                # Flow 1: Auth overlay -> unlock -> lands directly on compact single-header Chat
                 await page.goto(f"{base_url}/", wait_until="domcontentloaded")
                 await page.locator("#auth-overlay.open").wait_for(state="visible", timeout=5000)
                 await page.fill("#auth-token-input", "e2e-test-token")
@@ -160,46 +160,26 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 await page.locator("#auth-overlay").wait_for(state="hidden", timeout=5000)
                 authenticated = True
 
-                await page.locator("#board-projects .card").filter(has_text="demoapp").wait_for(
-                    state="visible",
+                await page.locator("#chat-project-select option", has_text="demoapp").wait_for(
+                    state="attached",
                     timeout=5000,
                 )
+                topbar_box = await page.locator(".topbar").bounding_box()
+                assert topbar_box is not None and topbar_box["height"] <= 60
                 has_overflow = await page.evaluate(
                     "document.documentElement.scrollWidth > window.innerWidth + 2"
                 )
                 assert has_overflow is False
 
-                # All 4 tabs fit within 390px mobile viewport without clipping
-                tab_boxes = await page.evaluate(
-                    "Array.from(document.querySelectorAll('.tab-btn')).map(b => {"
-                    "  const r = b.getBoundingClientRect();"
-                    "  return {id: b.id, left: r.left, right: r.right};"
-                    "})"
-                )
-                assert len(tab_boxes) == 4
-                assert all(tb["left"] >= 0 and tb["right"] <= 390.5 for tb in tab_boxes)
-
-                # Board KPIs form a clean 2x2 grid on 390px mobile
-                kpi_rows = await page.evaluate(
-                    "Array.from(document.querySelectorAll('#board-kpis .kpi')).map(k => Math.round(k.getBoundingClientRect().top))"
-                )
-                assert len(kpi_rows) == 4
-                assert kpi_rows[0] == kpi_rows[1] and kpi_rows[2] == kpi_rows[3] and kpi_rows[2] > kpi_rows[0]
-
-                # Flow 2: Toggle Privacy Mode ON from Web UI topbar
-                await page.click("#btn-privacy-toggle")
-                await page.locator("#btn-privacy-toggle.privacy-on").wait_for(
-                    state="visible",
+                # Flow 2: Single-header TG Sync selector -> switch to "off"
+                await page.select_option("#chat-sync-mode", "off")
+                await page.wait_for_function(
+                    "() => document.getElementById('chat-sync-mode').value === 'off'",
                     timeout=5000,
                 )
-                assert "Privacy" in (await page.locator("#btn-privacy-toggle").inner_text())
-                assert e2e_bot.control_plane.get_setting("telegram_sync_web_turns") == "link_only"
+                assert e2e_bot.control_plane.get_setting("telegram_sync_web_turns") == "off"
 
-                # Flow 3: Open Chat, verify composer fits viewport + live tools BEFORE release, then Privacy sync
-                await page.locator("#board-projects .card button", has_text="Open Chat").first.click()
-                await page.locator("#chat-privacy-banner").wait_for(state="visible", timeout=5000)
-                assert (await page.locator("#chat-sync-mode").input_value()) == "link_only"
-
+                # Flow 3: Verify composer fits 844px mobile viewport, send message, inspect Rich Markdown + TG=off
                 send_box = await page.locator("#btn-chat-send").bounding_box()
                 assert send_box is not None and send_box["y"] + send_box["height"] <= 844
 
@@ -234,20 +214,13 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 assert await assistant_msg.locator(".file-chip").filter(has_text="demo.py").count() == 1
                 assert await assistant_msg.locator(".action-chip").filter(has_text="Run Smoke Check").count() == 1
 
-                assert e2e_bot.client.send_message.await_count >= 1
-                tg_text = e2e_bot.client.send_message.call_args_list[-1][1]["text"]
-                assert "Private Reply" in tg_text
-                assert "#/chat/demoapp" in tg_text
-                for secret in ("Private mobile prompt", "XYZ", "Confidential", "Answer 42"):
-                    assert secret not in tg_text
+                # With TG: Off selected in single header, Telegram stays completely quiet
+                e2e_bot.client.send_message.assert_not_called()
 
-                # Flow 4: Full page reload preserves auth cookie, Privacy Mode, and SQLite transcript
+                # Flow 4: Full page reload preserves auth cookie, TG: Off selection, and SQLite transcript
                 await page.reload(wait_until="networkidle")
                 assert (await page.locator("#auth-overlay").is_visible()) is False
-                await page.locator("#btn-privacy-toggle.privacy-on").wait_for(
-                    state="visible",
-                    timeout=5000,
-                )
+                assert (await page.locator("#chat-sync-mode").input_value()) == "off"
                 await page.locator("#chat-messages .msg.user").filter(
                     has_text="Private mobile prompt XYZ"
                 ).wait_for(state="visible", timeout=5000)
@@ -255,8 +228,23 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                     has_text="Confidential E2E Answer 42"
                 ).wait_for(state="visible", timeout=5000)
 
-                # Flow 5: Schedules & Reports tabs render with zero horizontal overflow or JS errors
+                # Flow 5: Open hamburger menu (☰) to visit Board (2x2 KPIs), Tasks, and Reports
+                await page.click("#btn-menu-toggle")
+                await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
+                await page.click("#tab-board")
+                await page.locator("#board-projects .card").filter(has_text="demoapp").wait_for(
+                    state="visible",
+                    timeout=5000,
+                )
+                kpi_rows = await page.evaluate(
+                    "Array.from(document.querySelectorAll('#board-kpis .kpi')).map(k => Math.round(k.getBoundingClientRect().top))"
+                )
+                assert len(kpi_rows) == 4
+                assert kpi_rows[0] == kpi_rows[1] and kpi_rows[2] == kpi_rows[3] and kpi_rows[2] > kpi_rows[0]
+
                 for tab_id in ("#tab-schedules", "#tab-reports"):
+                    await page.click("#btn-menu-toggle")
+                    await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
                     await page.click(tab_id)
                     await page.wait_for_timeout(150)
                     overflow = await page.evaluate(

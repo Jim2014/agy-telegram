@@ -35,7 +35,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       --muted-fg: #374151;
       --code-bg: #eef2f7;
       --code-head-bg: #e2e8f0;
-      --topbar-h: 94px;
+      --topbar-h: 52px;
     }}
     @media (prefers-color-scheme: dark) {{
       :root {{
@@ -78,42 +78,104 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     .topbar {{
       position: sticky;
       top: 0;
-      z-index: 30;
+      z-index: 40;
       background: var(--surface);
       border-bottom: 1px solid var(--border);
-      padding: 8px 10px 0;
+      padding: 7px 10px;
     }}
-    .topbar-head {{
+    .topbar-row {{
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }}
+    .topbar-row select {{
+      padding: 6px 8px;
+      font-size: 13px;
+      height: 36px;
+    }}
+    .menu-btn {{
+      position: relative;
+      height: 36px;
+      min-width: 36px;
+      font-size: 16px;
+      line-height: 1;
+    }}
+    .busy-dot {{
+      display: none;
+      position: absolute;
+      top: 5px;
+      right: 5px;
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: #f59e0b;
+    }}
+    .busy-dot.active {{ display: block; }}
+    .nav-menu {{
+      display: none;
+      position: absolute;
+      top: 100%;
+      left: 0;
+      right: 0;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.22);
+      padding: 8px 10px 10px;
+      z-index: 45;
+    }}
+    .nav-menu.open {{ display: block; }}
+    .nav-menu-list {{
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-bottom: 8px;
+    }}
+    .menu-item {{
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-weight: 600;
+      font-size: 13px;
+      padding: 9px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      text-align: left;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }}
+    .menu-item[aria-selected="true"] {{
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--surface);
+    }}
+    .nav-menu-foot {{
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }}
+    .nav-menu-status {{
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 6px;
-      margin-bottom: 6px;
+      gap: 8px;
     }}
-    .brand {{
-      font-weight: 700;
-      font-size: 15px;
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      white-space: nowrap;
-      flex-shrink: 0;
-      min-width: 0;
-    }}
-    .brand-sub {{
-      font-weight: 400;
-      font-size: 12px;
+    .nav-session-meta {{
+      font-size: 11px;
       color: var(--muted);
+      word-break: break-word;
     }}
-    @media (max-width: 520px) {{
-      .brand-sub {{ display: none; }}
+    .menu-backdrop {{
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.25);
+      z-index: 35;
     }}
-    .topbar-actions {{
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      flex-shrink: 0;
-    }}
+    .menu-backdrop.open {{ display: block; }}
     .status-pill {{
       font-size: 11px;
       font-weight: 600;
@@ -124,30 +186,6 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       white-space: nowrap;
     }}
     .status-pill.busy {{ background: var(--warn-bg); color: var(--warn-fg); }}
-    .tablist {{
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 0;
-    }}
-    .tab-btn {{
-      min-width: 0;
-      border: none;
-      background: transparent;
-      color: var(--muted);
-      font-weight: 600;
-      font-size: 12.5px;
-      padding: 8px 4px;
-      border-bottom: 2px solid transparent;
-      cursor: pointer;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      text-align: center;
-    }}
-    .tab-btn[aria-selected="true"] {{
-      color: var(--accent);
-      border-bottom-color: var(--accent);
-    }}
     main {{
       max-width: 980px;
       margin: 0 auto;
@@ -161,7 +199,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     #panel-chat.active {{
       display: flex;
       flex-direction: column;
-      height: calc(100dvh - var(--topbar-h, 94px));
+      height: calc(100dvh - var(--topbar-h, 52px));
       min-height: 0;
     }}
     .kpi-grid {{
@@ -278,37 +316,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     @media (max-width: 520px) {{
       .btn-full-mobile {{ width: 100%; }}
     }}
-    /* Full-height native Chat panel */
-    .chat-toolbar {{
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 6px 8px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      margin-bottom: 6px;
-      flex-shrink: 0;
-    }}
-    .chat-toolbar select {{
-      padding: 6px 8px;
-      font-size: 12.5px;
-    }}
     #chat-project-select {{ flex: 1 1 auto; min-width: 0; }}
-    #chat-sync-mode {{ flex: 0 0 auto; width: auto; max-width: 144px; }}
-    #chat-session-meta {{
-      display: none;
-      font-size: 11px;
-      color: var(--muted);
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 6px 9px;
-      margin-bottom: 6px;
-      word-break: break-word;
-      flex-shrink: 0;
-    }}
-    #chat-session-meta.open {{ display: block; }}
+    #chat-sync-mode {{ flex: 0 0 auto; width: auto; max-width: 132px; }}
     .chat-box {{
       flex: 1 1 auto;
       min-height: 0;
@@ -566,25 +575,36 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-head">
-      <div class="brand">🌐 agy-telegram <span class="brand-sub">Web Cockpit</span></div>
-      <div class="topbar-actions">
-        <button type="button" class="btn compact" id="btn-privacy-toggle" title="Toggle Privacy Mode (Telegram receives URL only)">🔓 Summary</button>
-        <span id="global-busy-pill" class="status-pill">Idle</span>
-        <button type="button" class="btn compact" id="btn-refresh-all" title="Refresh">🔄</button>
-      </div>
+    <div class="topbar-row">
+      <button type="button" class="btn icon-btn menu-btn" id="btn-menu-toggle" aria-expanded="false" aria-controls="nav-menu" title="Menu">☰<span class="busy-dot" id="menu-busy-dot"></span></button>
+      <select id="chat-project-select" aria-label="Active Project"></select>
+      <select id="chat-sync-mode" aria-label="Telegram Sync Mode">
+        <option value="summary">TG: Summary</option>
+        <option value="full">TG: Full</option>
+        <option value="off">TG: Off</option>
+      </select>
     </div>
-    <nav class="tablist" role="tablist" aria-label="Workspace Sections">
-      <button type="button" class="tab-btn" role="tab" id="tab-board" aria-selected="true" data-tab="board">🎛️ Board</button>
-      <button type="button" class="tab-btn" role="tab" id="tab-chat" aria-selected="false" data-tab="chat">💬 Chat</button>
-      <button type="button" class="tab-btn" role="tab" id="tab-schedules" aria-selected="false" data-tab="schedules">⏰ Tasks</button>
-      <button type="button" class="tab-btn" role="tab" id="tab-reports" aria-selected="false" data-tab="reports">📄 Reports</button>
+    <nav id="nav-menu" class="nav-menu" role="menu" aria-label="Navigation Menu">
+      <div class="nav-menu-list" role="tablist" aria-label="Workspace Sections">
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-chat" aria-selected="true" data-tab="chat">💬 Chat</button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-board" aria-selected="false" data-tab="board">🎛️ Board</button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-schedules" aria-selected="false" data-tab="schedules">⏰ Tasks &amp; Digest</button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-reports" aria-selected="false" data-tab="reports">📄 Reports &amp; Logs</button>
+      </div>
+      <div class="nav-menu-foot">
+        <div class="nav-menu-status">
+          <span id="global-busy-pill" class="status-pill">Idle</span>
+          <button type="button" class="btn compact" id="btn-refresh-all">🔄 Refresh</button>
+        </div>
+        <div id="chat-session-meta" class="mono nav-session-meta">-</div>
+      </div>
     </nav>
   </header>
+  <div id="menu-backdrop" class="menu-backdrop"></div>
 
   <main>
     <!-- BOARD PANEL -->
-    <section id="panel-board" class="panel active" role="tabpanel">
+    <section id="panel-board" class="panel" role="tabpanel">
       <div class="kpi-grid" id="board-kpis"></div>
       <div class="section-head">
         <h2>Managed Projects</h2>
@@ -598,20 +618,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     </section>
 
     <!-- CHAT PANEL -->
-    <section id="panel-chat" class="panel" role="tabpanel">
-      <div class="chat-toolbar">
-        <select id="chat-project-select" aria-label="Active Project"></select>
-        <select id="chat-sync-mode" aria-label="Telegram Sync Mode">
-          <option value="summary">Summary + Link</option>
-          <option value="link_only">🔒 Privacy</option>
-          <option value="full">Full Reply</option>
-          <option value="off">Off (Web)</option>
-        </select>
-        <button type="button" class="btn icon-btn" id="btn-chat-meta" title="Session details" aria-expanded="false">ℹ️</button>
-      </div>
-      <div id="chat-session-meta" class="mono">-</div>
-      <div id="chat-privacy-banner" class="privacy-banner">🔒 Privacy Mode ON — Telegram receives URL only (no prompt or summary leaves Tailscale/LAN).</div>
-
+    <section id="panel-chat" class="panel active" role="tabpanel">
       <div id="chat-messages" class="chat-box"></div>
 
       <div class="chat-composer">
@@ -965,7 +972,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     function selectTab(tab, projOverride = "") {{
       const valid = ["board", "chat", "schedules", "reports"];
-      if (!valid.includes(tab)) tab = "board";
+      if (!valid.includes(tab)) tab = "chat";
       state.activeTab = tab;
       document.body.classList.toggle("tab-chat", tab === "chat");
       document.querySelectorAll(".tab-btn").forEach((btn) => {{
@@ -989,9 +996,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }}
 
     function applyHashRoute() {{
-      const h = (window.location.hash || "#/board").replace(/^#\\/?/, "");
+      const h = (window.location.hash || "#/chat").replace(/^#\\/?/, "");
       const parts = h.split("/").filter(Boolean);
-      const tab = parts[0] || "board";
+      const tab = parts[0] || "chat";
       const proj = parts[1] ? decodeURIComponent(parts[1]) : "";
       selectTab(tab, proj);
     }}
@@ -1022,27 +1029,15 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       const pill = document.getElementById("global-busy-pill");
       pill.textContent = res.busy ? "Busy" : "Idle";
       pill.classList.toggle("busy", !!res.busy);
+      const busyDot = document.getElementById("menu-busy-dot");
+      if (busyDot) {{
+        busyDot.classList.toggle("active", !!res.busy);
+      }}
 
       const syncMode = res.telegram_sync_mode || "summary";
-      const isPrivacy = !!res.privacy_mode || syncMode === "link_only";
-      const privBtn = document.getElementById("btn-privacy-toggle");
-      if (privBtn) {{
-        const modeLabels = {{
-          link_only: "🔒 Privacy",
-          summary: "🔓 Summary",
-          full: "📢 Full",
-          off: "🔕 Off",
-        }};
-        privBtn.textContent = modeLabels[syncMode] || "🔓 Summary";
-        privBtn.classList.toggle("privacy-on", isPrivacy);
-      }}
       const syncSel = document.getElementById("chat-sync-mode");
       if (syncSel) {{
-        syncSel.value = syncMode;
-      }}
-      const privBanner = document.getElementById("chat-privacy-banner");
-      if (privBanner) {{
-        privBanner.style.display = isPrivacy ? "block" : "none";
+        syncSel.value = ["summary", "full", "off"].includes(syncMode) ? syncMode : "off";
       }}
 
       const projects = res.projects || [];
@@ -1417,13 +1412,37 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
     }}
 
+    function setMenuOpen(open) {{
+      const menu = document.getElementById("nav-menu");
+      const backdrop = document.getElementById("menu-backdrop");
+      const btn = document.getElementById("btn-menu-toggle");
+      if (!menu || !backdrop || !btn) return;
+      menu.classList.toggle("open", !!open);
+      backdrop.classList.toggle("open", !!open);
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+    }}
+
+    document.getElementById("btn-menu-toggle").addEventListener("click", (e) => {{
+      e.stopPropagation();
+      const menu = document.getElementById("nav-menu");
+      setMenuOpen(!menu.classList.contains("open"));
+    }});
+    document.getElementById("menu-backdrop").addEventListener("click", () => setMenuOpen(false));
+    document.addEventListener("keydown", (e) => {{
+      if (e.key === "Escape") setMenuOpen(false);
+    }});
+
     document.querySelectorAll(".tab-btn").forEach((btn) => {{
-      btn.addEventListener("click", () => setHashRoute(btn.dataset.tab, btn.dataset.tab === "chat" ? state.activeProject : ""));
+      btn.addEventListener("click", () => {{
+        setMenuOpen(false);
+        setHashRoute(btn.dataset.tab, btn.dataset.tab === "chat" ? state.activeProject : "");
+      }});
     }});
     window.addEventListener("hashchange", applyHashRoute);
     window.addEventListener("resize", syncTopbarHeight);
 
     document.getElementById("btn-refresh-all").addEventListener("click", () => {{
+      setMenuOpen(false);
       refreshState();
       if (state.activeTab === "chat") loadChatHistory();
       if (state.activeTab === "reports") loadReportsAndLogs();
@@ -1432,15 +1451,17 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     document.getElementById("btn-refresh-digest").addEventListener("click", refreshState);
     document.getElementById("btn-reports-refresh").addEventListener("click", loadReportsAndLogs);
 
-    document.getElementById("btn-chat-meta").addEventListener("click", () => {{
-      const meta = document.getElementById("chat-session-meta");
-      const btn = document.getElementById("btn-chat-meta");
-      const open = meta.classList.toggle("open");
-      btn.setAttribute("aria-expanded", open ? "true" : "false");
-    }});
-
-    document.getElementById("chat-project-select").addEventListener("change", (e) => {{
-      setHashRoute("chat", e.target.value);
+    document.getElementById("chat-project-select").addEventListener("change", async (e) => {{
+      const val = e.target.value;
+      state.activeProject = val;
+      try {{
+        await apiFetch(`/api/projects/${{encodeURIComponent(val)}}/open`, {{ method: "POST", body: "{{}}" }});
+      }} catch (err) {{ /* non-fatal */ }}
+      if (state.activeTab === "chat") {{
+        setHashRoute("chat", val);
+      }} else {{
+        refreshState();
+      }}
     }});
 
     async function updateTelegramSyncMode(payload, successMsg) {{
@@ -1455,14 +1476,6 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         if (err.message !== "Authentication required") toast(err.message);
       }}
     }}
-
-    document.getElementById("btn-privacy-toggle").addEventListener("click", () => {{
-      const nextPrivacy = !(state.data && state.data.privacy_mode);
-      updateTelegramSyncMode(
-        {{ privacy_mode: nextPrivacy }},
-        nextPrivacy ? "Privacy Mode ON (Telegram receives URL only)" : "Privacy Mode OFF"
-      );
-    }});
 
     document.getElementById("chat-sync-mode").addEventListener("change", (e) => {{
       const val = e.target.value;

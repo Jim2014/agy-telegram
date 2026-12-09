@@ -169,7 +169,9 @@ class AgyTelegramBot:
             chat_locks=self._chat_locks,
             runtime_dir=self._runtime_dir,
             turn_lock_file=self._turn_lock_file,
+            restart_flag_file=self._restart_flag_file,
             default_chat_id_provider=self._default_chat_id_provider,
+            on_restart_requested=self._spawn_detached_restart,
         )
         self.event_bus.add_listener(self._on_core_event)
         self.bus_server = BusServer(
