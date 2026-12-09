@@ -80,6 +80,8 @@ async def test_web_ui_auth_control_board_reports_and_deep_links(web_bot: AgyTele
                 html_text = await resp.text()
                 assert "agy-telegram Web Cockpit" in html_text
                 assert 'name="color-scheme" content="light dark"' in html_text
+                assert "stripStreamingProtocolTags" in html_text
+                assert "Optimistic user message bubble" in html_text
 
             # Cookie is now attached to subsequent client requests
             async with client.get(f"{base_url}/api/state") as resp:
@@ -165,7 +167,13 @@ async def test_web_ui_shared_chat_sse_and_token_generation(web_bot: AgyTelegramB
 
     async def mock_stream(self, prompt, **kwargs):
         yield AgyEvent(type="init", conversation_id="conv-shared-web-123")
-        yield AgyEvent(type="tool", tool_name="view_file", tool_state="ACTIVE", tool_info={"AbsolutePath": "/tmp/a.py"})
+        yield AgyEvent(
+            type="tool",
+            step_index=2,
+            tool_name="view_file",
+            tool_state="ACTIVE",
+            tool_info={"AbsolutePath": "/tmp/a.py"},
+        )
         yield AgyEvent(type="text_delta", text_delta="Hello from Web SSE")
         yield AgyEvent(
             type="result",
@@ -199,10 +207,14 @@ async def test_web_ui_shared_chat_sse_and_token_generation(web_bot: AgyTelegramB
                         events.append(json.loads(line[6:]))
 
             types = [e["type"] for e in events]
+            assert types[0] == "start"
             assert "init" in types
             assert "tool" in types
             assert "text_delta" in types
             assert "done" in types
+            tool_ev = [e for e in events if e["type"] == "tool"][0]
+            assert tool_ev["step_index"] == 2
+            assert "<code>" not in tool_ev["summary"]
             done_ev = [e for e in events if e["type"] == "done"][0]
             assert done_ev["text"] == "Hello from Web SSE"
 

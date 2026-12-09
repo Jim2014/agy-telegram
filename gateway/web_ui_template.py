@@ -354,13 +354,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         </div>
       </div>
       <div id="chat-messages" class="chat-box"></div>
-      <div id="chat-stream-box" class="card" style="display:none;">
-        <div class="msg-head"><strong>🤖 Streaming Response</strong><span id="stream-status-txt">Running...</span></div>
-        <div id="stream-tools" class="tool-log"></div>
-        <div id="stream-text" class="msg-body"></div>
-      </div>
       <div class="card">
-        <textarea id="chat-input" placeholder="Send a prompt to the active project (shares context with Telegram)..."></textarea>
+        <textarea id="chat-input" placeholder="Send a prompt to the active project (Ctrl/Cmd+Enter to send)..."></textarea>
         <div class="btn-row">
           <button type="button" class="btn primary" id="btn-chat-send">🚀 Send</button>
           <button type="button" class="btn" id="btn-chat-steer" style="display:none;">🎯 Steer</button>
@@ -493,6 +488,22 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       safe = safe.replace(/\\*\\*([^*]+)\\*\\*/g, "<strong>$1</strong>");
       safe = safe.replace(/\\n/g, "<br>");
       return safe;
+    }}
+
+    function stripStreamingProtocolTags(text) {{
+      let out = String(text || "");
+      out = out.replace(/\\[AGY_VOICE[^\\]]*\\][\\s\\S]*?\\[END_AGY_VOICE\\]/gi, "");
+      out = out.replace(/\\[AGY_ACTIONS\\][\\s\\S]*?\\[END_AGY_ACTIONS\\]/gi, "");
+      out = out.replace(/\\[AGY_FILE\\][\\s\\S]*?\\[END_AGY_FILE\\]/gi, "\\n[📄 Report attached]\\n");
+      out = out.replace(/\\[AGY_IPC[^\\]]*\\][\\s\\S]*?\\[END_AGY_IPC\\]/gi, "");
+      // Hide incomplete trailing protocol blocks while still streaming
+      for (const marker of ["[AGY_VOICE", "[AGY_ACTIONS", "[AGY_FILE", "[AGY_IPC"]) {{
+        const idx = out.indexOf(marker);
+        if (idx !== -1) {{
+          out = out.slice(0, idx);
+        }}
+      }}
+      return out.trim();
     }}
 
     async function apiFetch(path, opts = {{}}) {{
@@ -768,15 +779,52 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       document.getElementById("btn-chat-steer").style.display = "inline-flex";
       document.getElementById("btn-chat-stop").style.display = "inline-flex";
 
-      const sBox = document.getElementById("chat-stream-box");
-      const sTools = document.getElementById("stream-tools");
-      const sText = document.getElementById("stream-text");
-      const sStat = document.getElementById("stream-status-txt");
-      sBox.style.display = "block";
-      sTools.innerHTML = "";
-      sText.innerHTML = "";
-      sStat.textContent = "Contacting agy...";
+      const box = document.getElementById("chat-messages");
+      const emptyCard = box.querySelector(".card.muted");
+      if (emptyCard) emptyCard.remove();
 
+      // 1. Optimistic user message bubble rendered instantaneously
+      const userBubble = document.createElement("div");
+      userBubble.className = "msg user";
+      userBubble.innerHTML = `
+        <div class="msg-head">
+          <span>🧑 You (web)</span>
+          <span>Just now</span>
+        </div>
+        <div class="msg-body">${{renderMdLite(prompt)}}</div>
+      `;
+      box.appendChild(userBubble);
+
+      // 2. Live streaming assistant bubble directly inside #chat-messages
+      const liveBubble = document.createElement("div");
+      liveBubble.className = "msg assistant";
+      liveBubble.innerHTML = `
+        <div class="msg-head">
+          <span>🤖 agy (streaming)</span>
+          <span class="live-stat">⏳ Contacting agy... (0.0s)</span>
+        </div>
+        <div class="tool-log" style="display:none;"></div>
+        <div class="msg-body"><span class="muted">Waiting for response...</span></div>
+      `;
+      box.appendChild(liveBubble);
+      box.scrollTop = box.scrollHeight;
+
+      const sStat = liveBubble.querySelector(".live-stat");
+      const sTools = liveBubble.querySelector(".tool-log");
+      const sText = liveBubble.querySelector(".msg-body");
+
+      const startedAt = Date.now();
+      let phaseLabel = "⏳ Contacting agy...";
+      let isFinished = false;
+      const timerId = setInterval(() => {{
+        if (!isFinished) {{
+          const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+          sStat.textContent = `${{phaseLabel}} (${{elapsed}}s)`;
+        }}
+      }}, 200);
+
+      const toolNodes = new Map();
+      let fallbackToolIdx = 0;
       let accText = "";
       try {{
         const resp = await fetch("/api/chat/send", {{
@@ -807,37 +855,61 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             const dataLines = block.split("\\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6));
             if (!dataLines.length) continue;
             const ev = JSON.parse(dataLines.join("\\n"));
-            if (ev.type === "init") {{
-              sStat.textContent = "Running...";
+            if (ev.type === "start") {{
+              phaseLabel = "🧠 Thinking...";
+            }} else if (ev.type === "init") {{
+              phaseLabel = "🧠 Thinking...";
+            }} else if (ev.type === "status") {{
+              phaseLabel = "🧠 " + (ev.text || "Thinking...");
+            }} else if (ev.type === "ping") {{
+              // Timer updates elapsed clock smoothly; keepalive keeps stream open
             }} else if (ev.type === "tool") {{
-              const item = document.createElement("div");
-              item.textContent = "⚙️ " + (ev.summary || ev.tool_name || "tool");
-              sTools.appendChild(item);
+              phaseLabel = "⚙️ Running tools...";
+              sTools.style.display = "block";
+              const key = ev.step_index !== null && ev.step_index !== undefined
+                ? String(ev.step_index)
+                : ("t_" + (fallbackToolIdx++));
+              let row = toolNodes.get(key);
+              if (!row) {{
+                row = document.createElement("div");
+                toolNodes.set(key, row);
+                sTools.appendChild(row);
+              }}
+              row.textContent = ev.summary || ev.tool_name || "tool";
             }} else if (ev.type === "text_delta") {{
+              phaseLabel = "✍️ Streaming...";
               accText += ev.text || "";
-              sText.innerHTML = renderMdLite(accText);
+              const cleaned = stripStreamingProtocolTags(accText);
+              sText.innerHTML = cleaned ? renderMdLite(cleaned) : '<span class="muted">Preparing output...</span>';
             }} else if (ev.type === "done") {{
+              isFinished = true;
               if (ev.text) accText = ev.text;
-              sText.innerHTML = renderMdLite(accText);
-              sStat.textContent = "Done (" + (ev.duration_seconds || 0).toFixed(1) + "s)";
+              const cleanedDone = stripStreamingProtocolTags(accText);
+              sText.innerHTML = renderMdLite(cleanedDone || accText);
+              sStat.textContent = "✅ Done (" + (ev.duration_seconds || 0).toFixed(1) + "s)";
             }} else if (ev.type === "error") {{
-              sStat.textContent = "Error";
+              isFinished = true;
+              sStat.textContent = "⚠️ Error";
               sText.innerHTML = `<span style="color:#ef4444;">${{esc(ev.error || "Unknown error")}}</span>`;
             }}
+            box.scrollTop = box.scrollHeight;
           }}
         }}
       }} catch (err) {{
+        isFinished = true;
+        sStat.textContent = "⚠️ Error";
         toast(err.message);
       }} finally {{
+        isFinished = true;
+        clearInterval(timerId);
         state.isStreaming = false;
         document.getElementById("btn-chat-send").disabled = false;
         document.getElementById("btn-chat-steer").style.display = "none";
         document.getElementById("btn-chat-stop").style.display = "none";
         setTimeout(() => {{
-          sBox.style.display = "none";
           loadChatHistory();
           refreshState();
-        }}, 600);
+        }}, 500);
       }}
     }}
 
@@ -885,6 +957,12 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       setHashRoute("chat", e.target.value);
     }});
     document.getElementById("btn-chat-send").addEventListener("click", sendChatPrompt);
+    document.getElementById("chat-input").addEventListener("keydown", (e) => {{
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {{
+        e.preventDefault();
+        sendChatPrompt();
+      }}
+    }});
     document.getElementById("btn-chat-steer").addEventListener("click", async () => {{
       const inst = window.prompt("Steer instruction for running turn:");
       if (!inst) return;

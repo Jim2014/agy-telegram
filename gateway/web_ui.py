@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import html as std_html
 import json
 import logging
 import os
+import re
 import secrets
 import time
 from pathlib import Path
@@ -43,6 +45,15 @@ def _chmod_0600(path: Path) -> None:
             os.chmod(path, 0o600)
     except OSError:
         pass
+
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _html_to_plain(text: str) -> str:
+    """Strip Telegram HTML formatting tags and unescape entities for plain SSE summaries."""
+    stripped = _HTML_TAG_RE.sub("", text or "")
+    return std_html.unescape(stripped).strip()
 
 
 class WebUIServer:
@@ -564,15 +575,20 @@ class WebUIServer:
             status=200,
             headers={
                 "Content-Type": "text/event-stream; charset=utf-8",
-                "Cache-Control": "no-cache",
+                "Cache-Control": "no-cache, no-transform",
                 "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
             },
         )
         await response.prepare(request)
 
+        emit_lock = asyncio.Lock()
+        turn_start = time.time()
+
         async def emit(ev_payload: Dict[str, Any]) -> None:
             line = f"data: {json.dumps(ev_payload, ensure_ascii=False)}\n\n".encode("utf-8")
-            await response.write(line)
+            async with emit_lock:
+                await response.write(line)
 
         self.record_chat_message(target_proj, "user", prompt, source="web")
 
@@ -589,6 +605,12 @@ class WebUIServer:
             else None
         )
 
+        await emit({
+            "type": "start",
+            "project": target_proj,
+            "model": effective_model or "default",
+        })
+
         bridge = self.bot.active_bridges.get(chat_id)
         if bridge is None:
             bridge = AgyBridge(
@@ -600,6 +622,21 @@ class WebUIServer:
                 followup_system_prompt=followup_prompt,
             )
             self.bot.active_bridges[chat_id] = bridge
+
+        async def _keepalive_loop() -> None:
+            try:
+                while True:
+                    await asyncio.sleep(1.5)
+                    await emit({
+                        "type": "ping",
+                        "elapsed": round(time.time() - turn_start, 1),
+                    })
+            except (asyncio.CancelledError, ConnectionResetError, OSError):
+                pass
+            except Exception:
+                pass
+
+        keepalive_task = asyncio.create_task(_keepalive_loop())
 
         final_text = ""
         dur_sec = 0.0
@@ -618,12 +655,22 @@ class WebUIServer:
                         self.bot.session_manager.set_conversation_id(chat_id, event.conversation_id)
                     await emit({"type": "init", "conversation_id": event.conversation_id})
                 elif event.type == "tool":
-                    summary = format_tool_summary(
+                    raw_summary = format_tool_summary(
                         event.tool_name or "tool",
                         event.tool_state or "ACTIVE",
                         event.tool_info or {},
+                        duration_seconds=event.duration_seconds,
                     )
-                    await emit({"type": "tool", "tool_name": event.tool_name, "state": event.tool_state, "summary": summary})
+                    await emit({
+                        "type": "tool",
+                        "step_index": event.step_index,
+                        "tool_name": event.tool_name,
+                        "state": event.tool_state,
+                        "duration_seconds": event.duration_seconds,
+                        "summary": _html_to_plain(raw_summary),
+                    })
+                elif event.type in ("checkpoint", "step_update"):
+                    await emit({"type": "status", "text": "Thinking..."})
                 elif event.type == "text_delta":
                     final_text += event.text_delta
                     await emit({"type": "text_delta", "text": event.text_delta})
@@ -662,6 +709,11 @@ class WebUIServer:
         finally:
             self.bot.session_manager.set_busy(chat_id, False)
             self.bot._active_prompt_count = max(0, self.bot._active_prompt_count - 1)
+            keepalive_task.cancel()
+            try:
+                await keepalive_task
+            except (asyncio.CancelledError, Exception):
+                pass
 
         try:
             await response.write_eof()
@@ -684,6 +736,10 @@ class WebUIServer:
         bridge = self.bot.active_bridges.get(chat_id) if chat_id else None
         if bridge and bridge.is_running():
             ok = await bridge.steer(inst)
+            if ok and chat_id:
+                session = self.bot.session_manager.get_session(chat_id)
+                active_proj = session.active_project or "default"
+                self.record_chat_message(active_proj, "user", f"[Steer] {inst}", source="web")
             return web.json_response({"ok": bool(ok)})
         return web.json_response({"ok": False, "error": "No active running turn to steer"}, status=409)
 
