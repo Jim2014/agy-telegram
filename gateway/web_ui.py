@@ -35,7 +35,14 @@ from gateway.file_renderers import (
 from gateway.message_formatter import format_duration, format_local_reset_time, format_tokens
 from gateway.lan_media import _normalize_public_host, detect_lan_ip, detect_tailscale_ip
 from gateway.ui_keyboards import fetch_agy_models
-from gateway.voice_tts import synthesize_voice_mp3
+from gateway.voice_tts import (
+    DEFAULT_VOICE_EN,
+    DEFAULT_VOICE_ZH,
+    VOICE_OPTIONS_EN,
+    VOICE_OPTIONS_ZH,
+    resolve_voice_name,
+    synthesize_voice_mp3,
+)
 from gateway.web_ui_template import render_web_ui_spa
 
 logger = logging.getLogger(__name__)
@@ -456,6 +463,9 @@ class WebUIServer:
         )
 
         usage = self.bot.core.get_session_usage(chat_id) if (chat_id and hasattr(self.bot, "core")) else {}
+        cp = getattr(self.bot, "control_plane", None)
+        tts_voice_zh = (cp.get_setting("tts_voice_zh", "") if cp else "") or DEFAULT_VOICE_ZH
+        tts_voice_en = (cp.get_setting("tts_voice_en", "") if cp else "") or DEFAULT_VOICE_EN
         return web.json_response({
             "ok": True,
             "boot_id": self.boot_id,
@@ -465,6 +475,9 @@ class WebUIServer:
             "effort": (session.effort if session else None) or getattr(self.bot.config, "default_effort", ""),
             "permission_preset": usage.get("permission_preset", getattr(self.bot.config, "default_permission_preset", "auto")),
             "busy_mode": usage.get("busy_mode", "steer"),
+            "tts_voice_zh": tts_voice_zh,
+            "tts_voice_en": tts_voice_en,
+            "tts_voices": {"zh": VOICE_OPTIONS_ZH, "en": VOICE_OPTIONS_EN},
             "usage": usage,
             "busy": bool(session.is_busy) if session else False,
             "live_turn": self.bot.core.get_live_turn((session.active_project or "") if session else ""),
@@ -1048,12 +1061,29 @@ class WebUIServer:
                 )
             if "busy_mode" in body and body.get("busy_mode") is not None:
                 self.bot.core.set_busy_mode(chat_id, str(body.get("busy_mode")), source="web")
+            cp = getattr(self.bot, "control_plane", None)
+            if cp is not None:
+                if "tts_voice_zh" in body:
+                    v_zh = str(body.get("tts_voice_zh") or "").strip()
+                    valid_zh = {o["id"] for o in VOICE_OPTIONS_ZH}
+                    if v_zh and v_zh not in valid_zh:
+                        raise ValueError(f"Unsupported Chinese TTS voice: {v_zh}")
+                    cp.set_setting("tts_voice_zh", v_zh)
+                if "tts_voice_en" in body:
+                    v_en = str(body.get("tts_voice_en") or "").strip()
+                    valid_en = {o["id"] for o in VOICE_OPTIONS_EN}
+                    if v_en and v_en not in valid_en:
+                        raise ValueError(f"Unsupported English TTS voice: {v_en}")
+                    cp.set_setting("tts_voice_en", v_en)
         except ValueError as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
+        cp = getattr(self.bot, "control_plane", None)
         return web.json_response({
             "ok": True,
             "usage": self.bot.core.get_session_usage(chat_id),
+            "tts_voice_zh": (cp.get_setting("tts_voice_zh", "") if cp else "") or DEFAULT_VOICE_ZH,
+            "tts_voice_en": (cp.get_setting("tts_voice_en", "") if cp else "") or DEFAULT_VOICE_EN,
         })
 
     async def _handle_chat_reset(self, request: web.Request) -> web.Response:
@@ -1292,30 +1322,38 @@ class WebUIServer:
         if msg is None:
             return web.Response(status=404, text="Message not found")
 
+        voice_meta = msg.get("voice") or {}
+        v_text = str(voice_meta.get("text") or "").strip() if isinstance(voice_meta, dict) else ""
+        v_lang = str(voice_meta.get("lang") or "").strip() if isinstance(voice_meta, dict) else ""
+        if not v_text:
+            raw_content = str(msg.get("content") or "")
+            cleaned = re.sub(r"```[\s\S]*?```", " ", raw_content)
+            cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+            cleaned = re.sub(r"[`*_#>|]+", " ", cleaned)
+            v_text = re.sub(r"\s+", " ", cleaned).strip()[:1500]
+        if not v_text:
+            return web.Response(status=404, text="No speakable content for this message")
+        if not v_lang:
+            v_lang = "zh" if re.search(r"[\u4e00-\u9fff]", v_text) else "en"
+
+        cp = getattr(self.bot, "control_plane", None)
+        chosen_voice = resolve_voice_name(
+            v_lang,
+            cp.get_setting("tts_voice_zh", "") if cp else "",
+            cp.get_setting("tts_voice_en", "") if cp else "",
+        )
+        v_slug = re.sub(r"[^A-Za-z0-9_-]", "", chosen_voice)[:24] or "default"
         cache_dir = self._voice_cache_dir()
         cache_dir.mkdir(parents=True, exist_ok=True)
-        mp3_path = cache_dir / f"web_msg_{msg_id}.mp3"
+        mp3_path = cache_dir / f"web_msg_{msg_id}_{v_slug}.mp3"
 
         if not mp3_path.is_file() or mp3_path.stat().st_size == 0:
-            voice_meta = msg.get("voice") or {}
-            v_text = str(voice_meta.get("text") or "").strip() if isinstance(voice_meta, dict) else ""
-            v_lang = str(voice_meta.get("lang") or "").strip() if isinstance(voice_meta, dict) else ""
-            if not v_text:
-                raw_content = str(msg.get("content") or "")
-                cleaned = re.sub(r"```[\s\S]*?```", " ", raw_content)
-                cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
-                cleaned = re.sub(r"[`*_#>|]+", " ", cleaned)
-                v_text = re.sub(r"\s+", " ", cleaned).strip()[:1500]
-            if not v_text:
-                return web.Response(status=404, text="No speakable content for this message")
-            if not v_lang:
-                v_lang = "zh" if re.search(r"[\u4e00-\u9fff]", v_text) else "en"
-
             out = await synthesize_voice_mp3(
                 v_text,
                 lang=v_lang,
                 output_path=mp3_path,
-                voice_id=f"msg_{msg_id}",
+                voice=chosen_voice,
+                voice_id=f"msg_{msg_id}_{v_slug}",
             )
             if out is None or not mp3_path.is_file():
                 return web.Response(status=500, text="TTS synthesis unavailable")

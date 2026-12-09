@@ -9,13 +9,44 @@ import shutil
 import tempfile
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
 # Default neural voices for Edge-TTS
 DEFAULT_VOICE_ZH = "zh-CN-XiaoxiaoNeural"
 DEFAULT_VOICE_EN = "en-US-JennyNeural"
+
+# Curated Edge-TTS neural voice options exposed in Web UI Settings
+VOICE_OPTIONS_ZH: List[Dict[str, str]] = [
+    {"id": "zh-CN-XiaoxiaoNeural", "label": "Xiaoxiao (Female, Warm)"},
+    {"id": "zh-CN-YunxiNeural", "label": "Yunxi (Male, Narrative)"},
+    {"id": "zh-CN-YunjianNeural", "label": "Yunjian (Male, Broadcast)"},
+    {"id": "zh-CN-XiaoyiNeural", "label": "Xiaoyi (Female, Lively)"},
+    {"id": "zh-CN-YunyangNeural", "label": "Yunyang (Male, News)"},
+    {"id": "zh-TW-HsiaoChenNeural", "label": "HsiaoChen (TW Female)"},
+]
+
+VOICE_OPTIONS_EN: List[Dict[str, str]] = [
+    {"id": "en-US-JennyNeural", "label": "Jenny (US Female)"},
+    {"id": "en-US-AriaNeural", "label": "Aria (US Female, Natural)"},
+    {"id": "en-US-GuyNeural", "label": "Guy (US Male)"},
+    {"id": "en-US-AndrewNeural", "label": "Andrew (US Male, Warm)"},
+    {"id": "en-GB-SoniaNeural", "label": "Sonia (UK Female)"},
+    {"id": "en-GB-RyanNeural", "label": "Ryan (UK Male)"},
+]
+
+
+def resolve_voice_name(
+    lang: str = "zh",
+    voice_zh: Optional[str] = None,
+    voice_en: Optional[str] = None,
+) -> str:
+    """Return the configured Edge-TTS voice name for the target language."""
+    is_en = (lang or "zh").lower().startswith("en")
+    if is_en:
+        return (voice_en or "").strip() or DEFAULT_VOICE_EN
+    return (voice_zh or "").strip() or DEFAULT_VOICE_ZH
 
 # Default fallback voices for macOS 'say'
 MACOS_VOICE_ZH = "Tingting"

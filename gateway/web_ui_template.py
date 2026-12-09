@@ -1099,6 +1099,18 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           <div class="settings-hint">Steer injects follow-ups into the running turn; queue runs them afterwards.</div>
         </div>
       </div>
+      <div class="section-head"><h2>🔊 Voice TTS</h2></div>
+      <div class="card">
+        <div class="settings-field">
+          <label for="menu-voice-zh-select">Chinese Voice (Edge TTS)</label>
+          <select id="menu-voice-zh-select"></select>
+        </div>
+        <div class="settings-field" style="margin-bottom:0;">
+          <label for="menu-voice-en-select">English Voice (Edge TTS)</label>
+          <select id="menu-voice-en-select"></select>
+          <div class="settings-hint">Used for both Web UI Listen playback and Telegram voice notes.</div>
+        </div>
+      </div>
       <div class="section-head"><h2>🧹 Conversation</h2></div>
       <div class="card">
         <div class="settings-hint" style="margin:0 0 8px;">Start a fresh agy conversation for the active project. Message history stays available.</div>
@@ -1639,6 +1651,17 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         const bm = usage.busy_mode || res.busy_mode || "steer";
         busySel.value = bm === "queue" ? "queue" : "steer";
       }}
+      const voices = res.tts_voices || {{}};
+      const fillVoiceSel = (elId, list, curVal) => {{
+        const sel = document.getElementById(elId);
+        if (!sel || !Array.isArray(list)) return;
+        if (sel.options.length !== list.length) {{
+          sel.innerHTML = list.map((v) => `<option value="${{esc(v.id)}}">${{esc(v.label || v.id)}}</option>`).join("");
+        }}
+        if (curVal) sel.value = curVal;
+      }};
+      fillVoiceSel("menu-voice-zh-select", voices.zh, res.tts_voice_zh);
+      fillVoiceSel("menu-voice-en-select", voices.en, res.tts_voice_en);
       const usageEl = document.getElementById("menu-usage-meta");
       if (usageEl) {{
         const turns = Number(usage.turns || 0);
@@ -2605,6 +2628,12 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }});
     document.getElementById("menu-busy-select").addEventListener("change", (e) => {{
       updateSessionSettings({{ busy_mode: e.target.value }}, "Busy mode: " + e.target.value);
+    }});
+    document.getElementById("menu-voice-zh-select").addEventListener("change", (e) => {{
+      updateSessionSettings({{ tts_voice_zh: e.target.value }}, "ZH Voice updated");
+    }});
+    document.getElementById("menu-voice-en-select").addEventListener("change", (e) => {{
+      updateSessionSettings({{ tts_voice_en: e.target.value }}, "EN Voice updated");
     }});
 
     document.getElementById("btn-chat-reset").addEventListener("click", async () => {{

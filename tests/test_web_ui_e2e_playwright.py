@@ -640,6 +640,8 @@ async def test_playwright_mobile_fullscreen_menu_subpages_and_quota(
                 await page.locator("#menu-model-select").wait_for(state="visible", timeout=5000)
                 sel_box = await page.locator("#menu-perm-select").bounding_box()
                 assert sel_box is not None and sel_box["width"] > 300
+                assert await page.locator("#menu-voice-zh-select option").count() >= 2
+                assert await page.locator("#menu-voice-en-select option").count() >= 2
                 assert await no_overflow()
                 await page.keyboard.press("Escape")
                 await page.locator("#panel-chat.active").wait_for(state="visible", timeout=5000)

@@ -1104,3 +1104,62 @@ async def test_web_ui_host_mode_switch_lan_and_tailscale(web_bot: AgyTelegramBot
         assert edited and edited[-1][0] == 42 and "100.64.0.9" in edited[-1][1]
     finally:
         await web_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_web_ui_tts_voice_selection_persists_and_applies_to_audio(
+    web_bot: AgyTelegramBot,
+    monkeypatch,
+) -> None:
+    rec = web_bot.control_plane.record_message(
+        project="demoapp",
+        role="assistant",
+        content="Voice test",
+        source="web",
+        voice={"text": "Testing custom voice", "lang": "en"},
+    )
+    msg_id = int(rec["id"])
+    captured_voices: list[str] = []
+
+    async def fake_synth_mp3(text: str, lang: str = "zh", output_path=None, voice=None, **kwargs):
+        captured_voices.append(str(voice or ""))
+        p = Path(output_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"ID3dummy")
+        return p
+
+    monkeypatch.setattr("gateway.web_ui.synthesize_voice_mp3", fake_synth_mp3)
+
+    port = await web_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            async with client.post(f"{base_url}/api/auth", json={"token": "test-secret-token"}) as resp:
+                assert resp.status == 200
+
+            async with client.post(
+                f"{base_url}/api/settings/session",
+                json={"tts_voice_zh": "zh-CN-YunxiNeural", "tts_voice_en": "en-US-AriaNeural"},
+            ) as resp:
+                assert resp.status == 200
+                data = await resp.json()
+                assert data["tts_voice_zh"] == "zh-CN-YunxiNeural"
+                assert data["tts_voice_en"] == "en-US-AriaNeural"
+
+            async with client.get(f"{base_url}/api/state") as resp:
+                st = await resp.json()
+                assert st["tts_voice_zh"] == "zh-CN-YunxiNeural"
+                assert st["tts_voice_en"] == "en-US-AriaNeural"
+                assert len(st["tts_voices"]["zh"]) >= 2 and len(st["tts_voices"]["en"]) >= 2
+
+            async with client.get(f"{base_url}/api/voice/{msg_id}") as resp:
+                assert resp.status == 200
+            assert captured_voices == ["en-US-AriaNeural"]
+
+            async with client.post(
+                f"{base_url}/api/settings/session",
+                json={"tts_voice_zh": "invalid-voice"},
+            ) as resp:
+                assert resp.status == 400
+    finally:
+        await web_bot.web_ui.stop()

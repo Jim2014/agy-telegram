@@ -111,7 +111,7 @@ from gateway.ui_keyboards import (
     build_voice_keyboard,
     build_voice_play_button,
 )
-from gateway.voice_tts import synthesize_voice_ogg
+from gateway.voice_tts import resolve_voice_name, synthesize_voice_ogg
 from gateway.web_ui import WebUIServer
 
 logger = logging.getLogger(__name__)
@@ -557,7 +557,13 @@ class AgyTelegramBot:
                 voice_path = Path(cached_path)
             else:
                 await self._safe_send_chat_action(chat_id, "record_voice")
-                voice_path = await synthesize_voice_ogg(text=text, lang=lang, voice_id=voice_id)
+                cp = getattr(self, "control_plane", None)
+                chosen_voice = resolve_voice_name(
+                    lang,
+                    cp.get_setting("tts_voice_zh", "") if cp else "",
+                    cp.get_setting("tts_voice_en", "") if cp else "",
+                )
+                voice_path = await synthesize_voice_ogg(text=text, lang=lang, voice=chosen_voice, voice_id=voice_id)
                 if voice_path and voice_id:
                     self.session_manager.update_voice_audio_path(chat_id, voice_id, str(voice_path))
 
