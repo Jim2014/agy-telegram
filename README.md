@@ -140,7 +140,7 @@ sequenceDiagram
 - **Voice Interaction (Offline STT + Bilingual TTS)**: Transcribes Telegram voice messages offline via `faster-whisper` and generates spoken audio summaries (`[AGY_VOICE]`) with on-demand playback buttons or auto-send (`/voice`).
 - **One-Tap Setup & Hardened Access Control**: Interactive `./setup.sh` wizard with live token verification and automatic Chat ID detection, **deny-by-default** authorization with **DM pairing** (`gateway.pairing`), bot-token log redaction, crash watchdog (`watchdog.sh`), and macOS LaunchAgent autostart.
 - **Cross-Project Multi-Agent Mesh (`AGY_IPC`)**: Dispatches tasks across registered project directories with cycle detection, `max_hops` limits (`IPC_MAX_HOPS`), UUID `trace_id` propagation, pinned expandable progress cards, and structured audit/span logs (`runtime/ipc.log`, `runtime/traces.jsonl`).
-- **Automated Test Suite**: **233 tests** covering unit logic, shared `GatewayCore` & `EventBus` multi-channel sync, SQLite Control Plane (`messages`, `projects`, `runs`, `events`, `settings`) & rule injection, Unix socket bus & pure-stdlib `agy-bus` CLI, HTML Control Board & zero-token digest, Parallel Web UI (cookie/Bearer auth, REST board/schedules, detached SSE shared chat & mobile reconnect resilience, Web-UI-only Privacy Mode `link_only`, `/api/events`, report serving & Telegram deep links), scheduler cron/heartbeats, Telegram API resilience & 429 backoff, 16 MiB stream buffering & HTML masking, persistent same-LAN media streaming & new-window video playback cards, rotating logs, protocol extraction, onboarding setup, DM pairing, deferred restarts, CLI script safety, and live `agy` CLI smoke testing (see [ROADMAP.md](ROADMAP.md)).
+- **Automated Test Suite**: **234 tests** covering unit logic, shared `GatewayCore` & `EventBus` multi-channel sync, SQLite Control Plane (`messages`, `projects`, `runs`, `events`, `settings`) & rule injection, Unix socket bus & pure-stdlib `agy-bus` CLI, HTML Control Board & zero-token digest, Parallel Web UI (cookie/Bearer auth, REST board/schedules, detached SSE shared chat & mobile reconnect resilience, Web-UI-only Privacy Mode `link_only`, real mobile-viewport Playwright E2E browser checks, `/api/events`, report serving & Telegram deep links), scheduler cron/heartbeats, Telegram API resilience & 429 backoff, 16 MiB stream buffering & HTML masking, persistent same-LAN media streaming & new-window video playback cards, rotating logs, protocol extraction, onboarding setup, DM pairing, deferred restarts, CLI script safety, and live `agy` CLI smoke testing (see [ROADMAP.md](ROADMAP.md)).
 
 ---
 
@@ -544,7 +544,7 @@ conda run -n agy-telegram pytest -v
 ./venv/bin/pytest -v
 ```
 
-Test coverage (**233 tests** across 23 test modules):
+Test coverage (**234 tests** across 24 test modules):
 - `tests/test_config.py`: Configuration loading, token validation, deny-by-default chat whitelist, default runtime paths, busy/scheduler/LAN media config, and system prompt overrides.
 - `tests/test_pairing.py`: DM pairing code lifecycle, expiration, atomic `0600` persistence, revocation, and CLI commands.
 - `tests/test_setup_helper.py`: Telegram `getMe` verification, `getUpdates` Chat ID auto-detection, `.env` rendering/permissions (`0600`), and interactive onboarding flow.
@@ -563,6 +563,7 @@ Test coverage (**233 tests** across 23 test modules):
 - `tests/test_bus_server_and_cli.py`: Local `0600` Unix socket RPC roundtrips, pure-stdlib `agy-bus` CLI execution, rate limits, cross-project schedule isolation, and minimum-interval guardrails.
 - `tests/test_board_and_digest.py`: XSS-safe HTML Control Board generation, `/new --init`, `/board pause|stop|role`, and zero-token `/digest` scheduling/execution.
 - `tests/test_web_ui.py`: Parallel Web UI cookie/token auth, REST project & schedule controls, shared SSE chat streaming, mid-turn client disconnect resilience & Telegram sync, Web-UI-only Privacy Mode (`link_only`) toggling/persistence, safe `/reports/` serving, and Telegram deep-link generation.
+- `tests/test_web_ui_e2e_playwright.py`: Real headless Chrome/Chromium mobile-viewport (`390x844`) Playwright E2E test verifying auth unlock, Privacy Mode toggle, optimistic user bubbles, live tool streaming, zero-plaintext Telegram sync, reload persistence, and zero horizontal overflow or console/page errors across all tabs (gracefully skipped when no browser executable is present in minimal CI).
 - `tests/test_core_and_event_bus.py`: Canonical SQLite `messages` CRUD & legacy migration, `EventBus` backpressure/shutdown, shared `GatewayCore` turn streaming, global `/api/events` SSE sync, and `TELEGRAM_SYNC_WEB_TURNS` policies (`summary` / `link_only` / `full` / `off`).
 - `tests/test_transcriber.py`: `faster-whisper` singleton caching and async audio transcription.
 - `tests/test_voice_tts.py`: Bilingual TTS synthesis and OGG Opus output.
