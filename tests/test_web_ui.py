@@ -1173,3 +1173,48 @@ def test_web_ui_template_hides_agy_voice_in_history_and_done():
     assert 'm.role === "assistant" ? stripStreamingProtocolTags(m.text, false) : m.text' in html
     assert "cleanedDone ? renderMarkdown(cleanedDone) : \"\"" in html
     assert "stripStreamingProtocolTags(text, isStreaming = true)" in html
+
+
+def test_web_ui_template_per_project_composer_and_default_project_selection():
+    from gateway.web_ui_template import render_web_ui_spa
+
+    html = render_web_ui_spa(auth_required=False)
+    # Per-project streaming state & composer control sync
+    assert "streamingProjects: new Set()" in html
+    assert "function isProjectStreaming(proj = state.activeProject)" in html
+    assert "function syncChatComposerControls(proj = state.activeProject)" in html
+    assert "state.isStreaming" not in html
+    # Default project prioritizes running project or server active_project over projects[0]
+    assert "state.activeProject = activeRunning || runningList[0] || serverActive ||" in html
+
+
+@pytest.mark.asyncio
+async def test_web_ui_chat_history_busy_is_per_project(web_bot, tmp_path):
+    p2 = tmp_path / "proj2"
+    p2.mkdir()
+    web_bot.core.create_project(100, "proj2", str(p2))
+    # Simulate demoapp actively running while proj2 is idle
+    pkey_demo = web_bot.core._project_key(100, "demoapp")
+    web_bot.core._busy_projects.add(pkey_demo)
+    web_bot.session_manager.set_busy(100, True)
+
+    port = await web_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            async with client.post(f"{base_url}/api/auth", json={"token": "test-secret-token"}) as resp:
+                assert resp.status == 200
+
+            async with client.get(f"{base_url}/api/chat/history?project=demoapp") as resp:
+                assert resp.status == 200
+                data_demo = await resp.json()
+                assert data_demo["busy"] is True
+
+            async with client.get(f"{base_url}/api/chat/history?project=proj2") as resp:
+                assert resp.status == 200
+                data_proj2 = await resp.json()
+                assert data_proj2["busy"] is False
+    finally:
+        web_bot.core._busy_projects.discard(pkey_demo)
+        web_bot.session_manager.set_busy(100, False)
+        await web_bot.web_ui.stop()

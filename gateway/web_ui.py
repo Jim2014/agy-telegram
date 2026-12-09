@@ -739,7 +739,7 @@ class WebUIServer:
             "project": proj,
             "conversation_id": conv_id,
             "model": (session.model if session else None) or getattr(self.bot.config, "default_model", ""),
-            "busy": bool(session.is_busy) if session else False,
+            "busy": self.bot.core.is_project_busy(chat_id, proj) if (chat_id and hasattr(self.bot, "core")) else False,
             "live_turn": self.bot.core.get_live_turn(proj),
             "messages": messages,
         })

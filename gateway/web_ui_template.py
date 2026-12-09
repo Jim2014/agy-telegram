@@ -1420,12 +1420,35 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     const state = {{
       activeTab: "board",
       activeProject: "",
-      isStreaming: false,
+      streamingProjects: new Set(),
       data: null,
       pendingAttachments: [],
       runningProjects: new Set(),
       projectsList: [],
     }};
+
+    function isProjectStreaming(proj = state.activeProject) {{
+      const p = proj || state.activeProject || "";
+      return !!(p && state.streamingProjects.has(p));
+    }}
+
+    function isAnyProjectStreaming() {{
+      return state.streamingProjects.size > 0;
+    }}
+
+    function syncChatComposerControls(proj = state.activeProject) {{
+      const p = proj || state.activeProject || "";
+      const streamingHere = !!(p && state.streamingProjects.has(p));
+      const activeTurnHere = !!(activeTurnData && activeTurnData.project === p);
+      const runningHere = !!(p && state.runningProjects && state.runningProjects.has(p));
+      const sendBtn = document.getElementById("btn-chat-send");
+      const steerBtn = document.getElementById("btn-chat-steer");
+      const stopBtn = document.getElementById("btn-chat-stop");
+      if (sendBtn) sendBtn.disabled = streamingHere;
+      const showLiveControls = streamingHere || activeTurnHere || runningHere;
+      if (steerBtn) steerBtn.style.display = showLiveControls ? "inline-flex" : "none";
+      if (stopBtn) stopBtn.style.display = showLiveControls ? "inline-flex" : "none";
+    }}
 
     function syncTopbarHeight() {{
       const tb = document.querySelector(".topbar");
@@ -1745,7 +1768,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             if (input) {{
               input.value = res.prompt;
               input.dispatchEvent(new Event("input"));
-              if (!state.isStreaming) sendChatPrompt();
+              if (!isProjectStreaming()) sendChatPrompt();
             }}
           }}
         }} catch (err) {{
@@ -1757,7 +1780,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       if (!input) return;
       input.value = act;
       input.dispatchEvent(new Event("input"));
-      if (!state.isStreaming && !act.startsWith("/")) {{
+      if (!isProjectStreaming() && !act.startsWith("/")) {{
         sendChatPrompt();
       }} else {{
         input.focus();
@@ -1881,7 +1904,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       if (!newBootId) return;
       if (serverBootId && serverBootId !== newBootId) {{
         serverBootId = newBootId;
-        if (!state.isStreaming) {{
+        if (!isAnyProjectStreaming()) {{
           toast("Gateway restarted — refreshing...");
           setTimeout(() => window.location.reload(), 250);
         }}
@@ -1897,7 +1920,11 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         if (handleServerBootId(res.boot_id)) return;
         state.data = res;
         if (!state.activeProject) {{
-          state.activeProject = res.active_project || (res.projects[0] ? res.projects[0].name : "");
+          const projectNames = new Set((res.projects || []).map((p) => p.name));
+          const runningList = (res.running_projects || []).filter((p) => projectNames.has(p));
+          const serverActive = res.active_project && projectNames.has(res.active_project) ? res.active_project : "";
+          const activeRunning = serverActive && runningList.includes(serverActive) ? serverActive : "";
+          state.activeProject = activeRunning || runningList[0] || serverActive || (res.projects[0] ? res.projects[0].name : "");
         }}
         renderAll(res);
       }} catch (err) {{
@@ -1960,6 +1987,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     function renderAll(res) {{
       state.runningProjects = new Set(res.running_projects || []);
       state.projectsList = res.projects || [];
+      syncChatComposerControls(state.activeProject);
       const runningCount = state.runningProjects.size;
       const pill = document.getElementById("global-busy-pill");
       pill.textContent = runningCount > 0 ? `${{runningCount}} Running` : (res.busy ? "Busy" : "Idle");
@@ -2219,14 +2247,13 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       activeTurnData = null;
       const el = document.getElementById("active-turn-bubble");
       if (el) el.remove();
-      if (!state.isStreaming) {{
-        document.getElementById("btn-chat-steer").style.display = "none";
-        document.getElementById("btn-chat-stop").style.display = "none";
-      }}
+      syncChatComposerControls(state.activeProject);
     }}
 
     function renderOrUpdateActiveTurn(turnData) {{
-      if (!turnData || state.isStreaming) return;
+      if (!turnData) return;
+      const turnProj = turnData.project || state.activeProject || "";
+      if (isProjectStreaming(turnProj) || (state.activeProject && turnProj !== state.activeProject)) return;
       const box = document.getElementById("chat-messages");
       if (!box) return;
       const emptyCard = box.querySelector(".card.muted");
@@ -2298,6 +2325,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
       document.getElementById("btn-chat-steer").style.display = "inline-flex";
       document.getElementById("btn-chat-stop").style.display = "inline-flex";
+      syncChatComposerControls(activeTurnData.project || state.activeProject);
       autoScrollChat(box);
     }}
 
@@ -2305,6 +2333,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       const proj = projOverride || state.activeProject || document.getElementById("chat-project-select").value || "default";
       try {{
         const res = await apiFetch(`/api/chat/history?project=${{encodeURIComponent(proj)}}`);
+        if (state.activeProject && proj !== state.activeProject) return;
         clearActiveTurnUi();
         const box = document.getElementById("chat-messages");
         const msgs = res.messages || [];
@@ -2343,6 +2372,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             text: "",
           }});
         }}
+        syncChatComposerControls(proj);
         chatScrollState.stick = keepStick;
         if (keepStick) {{
           autoScrollChat(box);
@@ -2428,17 +2458,15 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         return;
       }}
       const sentAttachments = state.pendingAttachments.filter((a) => a.id);
-      if ((!prompt && !sentAttachments.length) || !proj || state.isStreaming) return;
+      if ((!prompt && !sentAttachments.length) || !proj || isProjectStreaming(proj)) return;
       state.pendingAttachments = [];
       renderPendingAttachments();
 
       clearActiveTurnUi();
-      state.isStreaming = true;
+      state.streamingProjects.add(proj);
       input.value = "";
       input.style.height = "auto";
-      document.getElementById("btn-chat-send").disabled = true;
-      document.getElementById("btn-chat-steer").style.display = "inline-flex";
-      document.getElementById("btn-chat-stop").style.display = "inline-flex";
+      syncChatComposerControls(proj);
 
       const box = document.getElementById("chat-messages");
       const emptyCard = box.querySelector(".card.muted");
@@ -2577,7 +2605,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               sStat.textContent = "⚠️ Error";
               sText.innerHTML = `<span style="color:#ef4444;">${{esc(ev.error || "Unknown error")}}</span>`;
             }}
-            autoScrollChat(box);
+            if (state.activeProject === proj) {{
+              autoScrollChat(box);
+            }}
           }}
         }}
       }} catch (err) {{
@@ -2591,26 +2621,25 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }} finally {{
         isFinished = true;
         clearInterval(timerId);
-        state.isStreaming = false;
-        document.getElementById("btn-chat-send").disabled = false;
+        state.streamingProjects.delete(proj);
+        syncChatComposerControls(state.activeProject);
         if (receivedFinal) {{
-          document.getElementById("btn-chat-steer").style.display = "none";
-          document.getElementById("btn-chat-stop").style.display = "none";
           setTimeout(() => {{
-            loadChatHistory();
+            if (state.activeProject === proj) {{
+              loadChatHistory(proj);
+            }}
             refreshState();
           }}, 200);
         }} else if (streamStarted) {{
           // Stream closed mid-turn (mobile sleep/tailscale drop); immediately re-sync live_turn from server
           setTimeout(() => {{
-            if (!state.isStreaming) {{
-              loadChatHistory();
+            if (!isProjectStreaming(proj)) {{
+              if (state.activeProject === proj) {{
+                loadChatHistory(proj);
+              }}
               refreshState();
             }}
           }}, 150);
-        }} else {{
-          document.getElementById("btn-chat-steer").style.display = "none";
-          document.getElementById("btn-chat-stop").style.display = "none";
         }}
       }}
     }}
@@ -3474,7 +3503,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               if (sseDisconnected) {{
                 sseDisconnected = false;
                 refreshState();
-                if (state.activeTab === "chat" && !state.isStreaming) {{
+                if (state.activeTab === "chat" && !isProjectStreaming()) {{
                   loadChatHistory();
                 }}
               }}
@@ -3490,8 +3519,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               if (ev.type === "turn.start" && ev.project) {{
                 state.runningProjects.add(ev.project);
                 renderChatProjectSelectOptions();
+                if (ev.project === state.activeProject) syncChatComposerControls(state.activeProject);
               }}
-              if (state.activeTab === "chat" && !state.isStreaming && (!ev.project || ev.project === state.activeProject)) {{
+              if (state.activeTab === "chat" && !isProjectStreaming(ev.project || state.activeProject) && (!ev.project || ev.project === state.activeProject)) {{
                 const cur = activeTurnData || {{
                   turn_id: ev.turn_id || "",
                   project: ev.project || state.activeProject || "",
@@ -3533,7 +3563,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
                   clearActiveTurnUi();
                 }}
               }}
-              if (state.activeTab === "chat" && !state.isStreaming && (!ev.project || ev.project === state.activeProject)) {{
+              if (state.activeTab === "chat" && !isProjectStreaming(ev.project || state.activeProject) && (!ev.project || ev.project === state.activeProject)) {{
                 loadChatHistory();
               }}
               refreshState();
@@ -3559,7 +3589,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     document.getElementById("conn-dot")?.addEventListener("click", () => {{
       if (!eventSource) connectEventStream();
       refreshState();
-      if (state.activeTab === "chat" && !state.isStreaming) loadChatHistory();
+      if (state.activeTab === "chat" && !isProjectStreaming()) loadChatHistory();
       toast(document.getElementById("conn-dot")?.classList.contains("offline") ? "Reconnecting..." : "Connected");
     }});
     document.addEventListener("visibilitychange", () => {{
@@ -3572,7 +3602,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       if (document.visibilityState === "visible" && state.data) {{
         if (!eventSource) connectEventStream();
         refreshState();
-        if (state.activeTab === "chat" && !state.isStreaming) {{
+        if (state.activeTab === "chat" && !isProjectStreaming()) {{
           loadChatHistory();
         }}
       }}
