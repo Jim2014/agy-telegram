@@ -900,3 +900,67 @@ async def test_web_ui_skills_and_artifacts_panel_endpoints(
             assert empty["skills"] == [] and empty["count"] == 0
     finally:
         await web_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_web_ui_usage_endpoint_reports_used_and_remaining_quota(
+    web_bot: AgyTelegramBot,
+    monkeypatch,
+) -> None:
+    calls = []
+
+    async def fake_readonly(agy_bin, slash_cmd):
+        calls.append(slash_cmd)
+        if slash_cmd == "/usage":
+            return {"command": {"data": {"groups": [
+                {"name": "Gemini Models", "buckets": [
+                    {"name": "Flash", "remaining_fraction": 0.25, "reset_time": "2026-12-10T00:00:00Z"},
+                    {"name": "Pro", "remaining_fraction": 1.7},
+                ]},
+            ]}}}
+        return {"command": {"data": {"remaining_credits": 1234}}}
+
+    monkeypatch.setattr("gateway.web_ui._run_agy_readonly_cmd", fake_readonly)
+
+    port = await web_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with aiohttp.ClientSession() as anon:
+            async with anon.get(f"{base_url}/api/usage") as resp:
+                assert resp.status == 401
+
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            async with client.post(f"{base_url}/api/auth", json={"token": "test-secret-token"}) as resp:
+                assert resp.status == 200
+
+            async with client.get(f"{base_url}/api/usage") as resp:
+                assert resp.status == 200
+                data = await resp.json()
+            buckets = data["quota"]["groups"][0]["buckets"]
+            assert buckets[0]["remaining_pct"] == 25.0 and buckets[0]["used_pct"] == 75.0
+            assert buckets[0]["reset"]
+            assert buckets[1]["remaining_pct"] == 100.0 and buckets[1]["used_pct"] == 0.0
+            assert data["quota"]["credits"] == 1234
+            assert {"turns", "tokens", "duration", "project"} <= set(data["session"])
+
+            # Cached on repeat; refresh=1 re-queries agy
+            async with client.get(f"{base_url}/api/usage") as resp:
+                assert resp.status == 200
+            assert calls == ["/usage", "/credits"]
+            async with client.get(f"{base_url}/api/usage?refresh=1") as resp:
+                assert resp.status == 200
+            assert calls == ["/usage", "/credits", "/usage", "/credits"]
+
+            # agy failure with no usable cache yields available=False, not an error
+            web_bot.web_ui._quota_cache = None
+
+            async def failing(agy_bin, slash_cmd):
+                return None
+
+            monkeypatch.setattr("gateway.web_ui._run_agy_readonly_cmd", failing)
+            async with client.get(f"{base_url}/api/usage?refresh=1") as resp:
+                assert resp.status == 200
+                bad = await resp.json()
+            assert bad["quota"]["available"] is False and bad["quota"]["groups"] == []
+    finally:
+        await web_bot.web_ui.stop()

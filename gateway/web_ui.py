@@ -32,6 +32,7 @@ from gateway.file_renderers import (
     render_file_to_html,
     render_media_preview_html,
 )
+from gateway.message_formatter import format_duration, format_local_reset_time, format_tokens
 from gateway.lan_media import _normalize_public_host, detect_lan_ip, detect_tailscale_ip
 from gateway.ui_keyboards import fetch_agy_models
 from gateway.voice_tts import synthesize_voice_mp3
@@ -47,6 +48,7 @@ MAX_ATTACHMENTS_PER_PROMPT = 8
 UPLOAD_PREFIX = "web_"
 _UPLOAD_NAME_RE = re.compile(r"^web_(\d{9,12})_([0-9a-f]{6})_(.+)$")
 SKILLS_CACHE_TTL_SECONDS = 300.0
+QUOTA_CACHE_TTL_SECONDS = 60.0
 MAX_ARTIFACTS_LISTED = 200
 
 
@@ -91,6 +93,7 @@ class WebUIServer:
         self._site: Optional[web.TCPSite] = None
         self.is_running = False
         self._skills_cache: Optional[Tuple[float, List[Dict[str, Any]]]] = None
+        self._quota_cache: Optional[Tuple[float, Dict[str, Any]]] = None
 
     def _load_or_create_token(self) -> str:
         """Load persistent Web UI access token or create a 0600 random token."""
@@ -250,6 +253,7 @@ class WebUIServer:
         app.router.add_get("/api/files/raw", self._handle_files_raw)
         app.router.add_get("/api/voice/{message_id}", self._handle_voice_audio)
         app.router.add_get("/api/skills", self._handle_skills)
+        app.router.add_get("/api/usage", self._handle_usage)
         app.router.add_get("/api/artifacts", self._handle_artifacts_list)
         app.router.add_get("/api/artifacts/view/{key}", self._handle_artifact_view)
         app.router.add_get("/api/artifacts/raw/{key}", self._handle_artifact_raw)
@@ -1444,3 +1448,82 @@ class WebUIServer:
             safe_name = target.name.replace('"', "")
             headers["Content-Disposition"] = f'attachment; filename="{safe_name}"'
         return web.FileResponse(target, headers=headers)
+
+    # ------------------------------------------------------------------
+    # Usage & quota page
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _parse_quota(usage_data: Any, credits_data: Any) -> Dict[str, Any]:
+        """Normalize `agy /usage` and `/credits` JSON into used/remaining quota buckets."""
+        groups: List[Dict[str, Any]] = []
+        if isinstance(usage_data, dict):
+            block = (usage_data.get("command") or {}).get("data") or {}
+            for group in block.get("groups") or []:
+                if not isinstance(group, dict):
+                    continue
+                buckets = []
+                for b in group.get("buckets") or []:
+                    if not isinstance(b, dict):
+                        continue
+                    try:
+                        rem = float(b.get("remaining_fraction", 1.0))
+                    except (TypeError, ValueError):
+                        rem = 1.0
+                    rem = max(0.0, min(1.0, rem))
+                    buckets.append({
+                        "name": str(b.get("name") or "Limit"),
+                        "remaining_pct": round(rem * 100, 1),
+                        "used_pct": round((1.0 - rem) * 100, 1),
+                        "reset": format_local_reset_time(str(b.get("reset_time") or "")),
+                    })
+                groups.append({"name": str(group.get("name") or "Models"), "buckets": buckets})
+
+        credits: Optional[Any] = None
+        if isinstance(credits_data, dict):
+            c_block = (credits_data.get("command") or {}).get("data") or {}
+            if "remaining_credits" in c_block:
+                credits = c_block.get("remaining_credits")
+        return {
+            "groups": groups,
+            "credits": credits,
+            "available": bool(groups) or credits is not None,
+        }
+
+    async def _handle_usage(self, request: web.Request) -> web.Response:
+        """Quota (used/remaining), AI credits, and active-session usage for the Usage page."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+
+        force = request.query.get("refresh", "").strip() in ("1", "true", "yes")
+        now = time.time()
+        cached = self._quota_cache
+        if cached is not None and not force and now - cached[0] < QUOTA_CACHE_TTL_SECONDS:
+            quota = cached[1]
+        else:
+            agy_bin = self.bot.config.get_resolved_agy_bin()
+            usage_data, credits_data = await asyncio.gather(
+                _run_agy_readonly_cmd(agy_bin, "/usage"),
+                _run_agy_readonly_cmd(agy_bin, "/credits"),
+            )
+            quota = self._parse_quota(usage_data, credits_data)
+            if quota["available"]:
+                self._quota_cache = (now, quota)
+            elif cached is not None:
+                quota = cached[1]
+
+        session: Dict[str, Any] = {}
+        chat_id = self._default_chat_id()
+        if chat_id:
+            u = self.bot.core.get_session_usage(chat_id)
+            session = {
+                "project": u.get("active_project"),
+                "turns": u.get("turns", 0),
+                "tokens": format_tokens(int(u.get("tokens") or 0)),
+                "thinking_tokens": format_tokens(int(u.get("thinking_tokens") or 0)),
+                "duration": format_duration(float(u.get("duration_seconds") or 0.0)),
+                "all_turns": u.get("all_projects_turns", 0),
+                "all_tokens": format_tokens(int(u.get("all_projects_tokens") or 0)),
+            }
+        return web.json_response({"ok": True, "quota": quota, "session": session})
