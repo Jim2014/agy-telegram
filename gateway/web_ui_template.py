@@ -69,11 +69,20 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       font-size: 14px;
       line-height: 1.48;
       min-height: 100dvh;
-      overflow-x: hidden;
+      overflow-x: clip;
     }}
     body.tab-chat {{
       height: 100dvh;
       overflow: hidden;
+    }}
+    body.sub-page .topbar {{
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+    }}
+    body.sub-page main {{
+      padding-top: 62px;
     }}
     .topbar {{
       position: sticky;
@@ -916,8 +925,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       <span id="conn-dot" class="conn-dot offline" title="Connecting..." role="status" aria-label="Connection status"></span>
     </div>
     <div class="subbar" id="subbar">
-      <button type="button" class="btn icon-btn menu-btn" id="btn-subpage-back" aria-label="Back to chat" title="Back to chat">←</button>
+      <button type="button" class="btn icon-btn menu-btn" id="btn-subpage-back" aria-label="Back to menu" title="Back to menu">←</button>
       <span class="nav-title" id="subbar-title">Page</span>
+      <button type="button" class="btn icon-btn menu-btn" id="btn-subpage-close" aria-label="Close to chat" title="Close to chat">✕</button>
     </div>
     <nav id="nav-menu" class="nav-menu" role="dialog" aria-modal="true" aria-label="Navigation Menu">
       <div class="nav-menu-head">
@@ -2484,6 +2494,10 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
     }}
 
+    function goBackToMenu() {{
+      setMenuOpen(true);
+    }}
+
     function goBackToChat() {{
       setMenuOpen(false);
       setHashRoute("chat", state.activeProject);
@@ -2495,7 +2509,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       setMenuOpen(!menu.classList.contains("open"));
     }});
     document.getElementById("btn-menu-close").addEventListener("click", () => setMenuOpen(false));
-    document.getElementById("btn-subpage-back").addEventListener("click", goBackToChat);
+    document.getElementById("btn-subpage-back").addEventListener("click", goBackToMenu);
+    document.getElementById("btn-subpage-close").addEventListener("click", goBackToChat);
     document.addEventListener("keydown", (e) => {{
       if (e.key !== "Escape") return;
       if (document.getElementById("nav-menu").classList.contains("open")) setMenuOpen(false);

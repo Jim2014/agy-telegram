@@ -26,10 +26,11 @@ async def _launch_headless_browser(pw):
 
 
 async def _open_menu(page) -> None:
-    """Return to the chat view if on a sub-page, then open the full-screen menu."""
+    """Open the full-screen menu directly (from a sub-page via back button, or from chat)."""
     if await page.evaluate("document.body.classList.contains('sub-page')"):
         await page.click("#btn-subpage-back")
-        await page.locator("#panel-chat.active").wait_for(state="visible", timeout=5000)
+        await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
+        return
     await page.click("#btn-menu-toggle")
     await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
 
@@ -615,8 +616,19 @@ async def test_playwright_mobile_fullscreen_menu_subpages_and_quota(
                 await page.locator("#usage-session .stat").first.wait_for(state="visible", timeout=5000)
                 assert await no_overflow()
 
-                # Closing the sub-page goes straight back to chat
+                # Sub-page header stays fixed at top when scrolling, with back-to-menu and close-to-chat buttons
+                await page.evaluate("window.scrollTo(0, 120)")
+                sub_box = await page.locator("#subbar").bounding_box()
+                assert sub_box is not None and sub_box["y"] <= 10
+
+                # Back button returns to the menu
                 await page.click("#btn-subpage-back")
+                await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
+                await page.click("#tab-usage")
+                await page.locator("#panel-usage.active").wait_for(state="visible", timeout=5000)
+
+                # Close button goes straight back to chat
+                await page.click("#btn-subpage-close")
                 await page.locator("#panel-chat.active").wait_for(state="visible", timeout=5000)
                 assert await page.locator(".topbar-row").is_visible()
                 assert await page.locator("#subbar").is_visible() is False
