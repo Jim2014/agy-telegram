@@ -11,7 +11,7 @@ You MUST strictly follow this standard engineering cycle for any code modificati
 [Code Modifications / Small Atomic Feature or Fix]
                    │
                    ▼
-[1. Run Full Automated Test Suite (pytest in conda env agy-telegram)]
+[1. Run Targeted Unit & New-UI E2E Tests (conda env agy-telegram)]
                    │
          ┌─────────┴─────────┐
          ▼                   ▼
@@ -39,10 +39,11 @@ You MUST strictly follow this standard engineering cycle for any code modificati
    - Always use the conda environment `agy-telegram` (`/opt/homebrew/Caskroom/miniconda/base/envs/agy-telegram/bin/pytest` or python) when executing scripts, running tests, or installing dependencies.
    - Maintain `environment.yml` and `requirements.txt` for any new dependencies.
 
-2. **Automated Testing & Verification**:
+2. **Automated Testing & Verification (Quota-Aware)**:
    - Every python file must be modular and independently executable/testable.
-   - Run the complete pytest test suite before committing: all unit, integration, and resilient network tests must achieve 100% pass.
-   - Add new unit tests covering any newly introduced features, command handlers, or bug fixes.
+   - **Unit Tests First**: Use fast unit tests (e.g., targeted `pytest` modules such as `tests/test_web_ui.py`) to guarantee core logic and regressions before committing.
+   - **Targeted E2E UI Testing**: For Playwright / end-to-end UI tests (`tests/test_web_ui_e2e_playwright.py`), run **only** the specific test(s) covering the newly modified UI logic (`-k <test_name>`) rather than running the entire E2E or full test suite on every change, to save quota and time—unless running a single automated full-suite script when explicitly needed.
+   - Add new unit tests (and targeted E2E assertions where UI changes) covering any newly introduced features, command handlers, or bug fixes.
 
 3. **Documentation & Roadmap**:
    - Update `README.md` and `ROADMAP.md` whenever code, architecture, or slash commands are modified.
