@@ -693,7 +693,12 @@ class GatewayCore:
                     user_prompt=prompt,
                 )
 
-            yield {"type": "done", "text": clean_reply or final_text, "duration_seconds": dur_sec}
+            yield {
+                "type": "done",
+                "text": clean_reply or final_text,
+                "duration_seconds": dur_sec,
+                "actions": actions_dicts,
+            }
 
         except Exception as e:
             turn_status = "ERROR"

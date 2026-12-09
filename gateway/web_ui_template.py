@@ -34,6 +34,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       --muted-bg: #e5e7eb;
       --muted-fg: #374151;
       --code-bg: #eef2f7;
+      --code-head-bg: #e2e8f0;
+      --topbar-h: 94px;
     }}
     @media (prefers-color-scheme: dark) {{
       :root {{
@@ -53,7 +55,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         --err-fg: #fca5a5;
         --muted-bg: #25303e;
         --muted-fg: #cbd5e1;
-        --code-bg: #1f2937;
+        --code-bg: #0d1520;
+        --code-head-bg: #1c2736;
       }}
     }}
     * {{ box-sizing: border-box; }}
@@ -64,8 +67,13 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       font-size: 14px;
-      line-height: 1.45;
+      line-height: 1.48;
       min-height: 100dvh;
+      overflow-x: hidden;
+    }}
+    body.tab-chat {{
+      height: 100dvh;
+      overflow: hidden;
     }}
     .topbar {{
       position: sticky;
@@ -73,43 +81,68 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       z-index: 30;
       background: var(--surface);
       border-bottom: 1px solid var(--border);
-      padding: 10px 14px 0;
+      padding: 8px 10px 0;
     }}
     .topbar-head {{
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 8px;
-      margin-bottom: 8px;
+      gap: 6px;
+      margin-bottom: 6px;
     }}
-    .brand {{ font-weight: 700; font-size: 16px; display: flex; align-items: center; gap: 6px; }}
+    .brand {{
+      font-weight: 700;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      flex-shrink: 0;
+      min-width: 0;
+    }}
+    .brand-sub {{
+      font-weight: 400;
+      font-size: 12px;
+      color: var(--muted);
+    }}
+    @media (max-width: 520px) {{
+      .brand-sub {{ display: none; }}
+    }}
+    .topbar-actions {{
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }}
     .status-pill {{
       font-size: 11px;
       font-weight: 600;
-      padding: 2px 8px;
+      padding: 3px 8px;
       border-radius: 999px;
       background: var(--ok-bg);
       color: var(--ok-fg);
+      white-space: nowrap;
     }}
     .status-pill.busy {{ background: var(--warn-bg); color: var(--warn-fg); }}
     .tablist {{
-      display: flex;
-      gap: 4px;
-      overflow-x: auto;
-      scrollbar-width: none;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 0;
     }}
-    .tablist::-webkit-scrollbar {{ display: none; }}
     .tab-btn {{
-      flex: 1 0 auto;
+      min-width: 0;
       border: none;
       background: transparent;
       color: var(--muted);
       font-weight: 600;
-      font-size: 13px;
-      padding: 9px 12px;
+      font-size: 12.5px;
+      padding: 8px 4px;
       border-bottom: 2px solid transparent;
       cursor: pointer;
       white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: center;
     }}
     .tab-btn[aria-selected="true"] {{
       color: var(--accent);
@@ -118,29 +151,41 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     main {{
       max-width: 980px;
       margin: 0 auto;
-      padding: 12px 12px 48px;
+      padding: 12px 10px 44px;
+    }}
+    body.tab-chat main {{
+      padding: 6px 10px 0;
     }}
     .panel {{ display: none; }}
     .panel.active {{ display: block; }}
+    #panel-chat.active {{
+      display: flex;
+      flex-direction: column;
+      height: calc(100dvh - var(--topbar-h, 94px));
+      min-height: 0;
+    }}
     .kpi-grid {{
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+      grid-template-columns: repeat(2, 1fr);
       gap: 8px;
-      margin-bottom: 14px;
+      margin-bottom: 12px;
+    }}
+    @media (min-width: 640px) {{
+      .kpi-grid {{ grid-template-columns: repeat(4, 1fr); }}
     }}
     .kpi {{
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 10px;
+      padding: 9px 11px;
     }}
-    .kpi-val {{ font-size: 20px; font-weight: 700; }}
-    .kpi-lbl {{ font-size: 11px; color: var(--muted); }}
+    .kpi-val {{ font-size: 20px; font-weight: 700; line-height: 1.2; }}
+    .kpi-lbl {{ font-size: 11px; color: var(--muted); margin-top: 2px; }}
     .card {{
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 12px;
+      padding: 11px;
       margin-bottom: 10px;
     }}
     .card-head {{
@@ -180,27 +225,33 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       text-decoration: none;
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 4px;
+      white-space: nowrap;
+      flex-shrink: 0;
     }}
+    .btn.compact {{ padding: 5px 8px; font-size: 12px; }}
+    .btn.icon-btn {{ padding: 6px 8px; }}
     .btn.primary {{ background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }}
     .btn.danger {{ border-color: #ef4444; color: #ef4444; }}
     .btn.privacy-on {{ background: var(--ok-bg); border-color: var(--ok-fg); color: var(--ok-fg); }}
+    .btn:disabled {{ opacity: 0.5; cursor: not-allowed; }}
     .privacy-banner {{
       display: none;
-      margin-top: 8px;
-      padding: 6px 10px;
+      margin: 0 0 6px;
+      padding: 5px 9px;
       border-radius: 8px;
       background: var(--ok-bg);
       color: var(--ok-fg);
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 600;
+      flex-shrink: 0;
     }}
-    .btn:disabled {{ opacity: 0.5; cursor: not-allowed; }}
     .section-head {{
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin: 14px 0 8px;
+      margin: 12px 0 8px;
       gap: 8px;
     }}
     h2 {{ margin: 0; font-size: 15px; }}
@@ -213,57 +264,222 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       padding: 8px 10px;
       font: inherit;
     }}
-    textarea {{ resize: vertical; min-height: 70px; }}
-    .form-grid {{
+    .sched-row {{
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      grid-template-columns: 1fr 1fr;
       gap: 8px;
       margin-bottom: 8px;
     }}
-    .chat-box {{
+    .sched-stack {{
       display: flex;
       flex-direction: column;
       gap: 8px;
-      margin-bottom: 12px;
-      max-height: 55dvh;
+    }}
+    @media (max-width: 520px) {{
+      .btn-full-mobile {{ width: 100%; }}
+    }}
+    /* Full-height native Chat panel */
+    .chat-toolbar {{
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 6px;
+      flex-shrink: 0;
+    }}
+    .chat-toolbar select {{
+      padding: 6px 8px;
+      font-size: 12.5px;
+    }}
+    #chat-project-select {{ flex: 1 1 auto; min-width: 0; }}
+    #chat-sync-mode {{ flex: 0 0 auto; width: auto; max-width: 144px; }}
+    #chat-session-meta {{
+      display: none;
+      font-size: 11px;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 9px;
+      margin-bottom: 6px;
+      word-break: break-word;
+      flex-shrink: 0;
+    }}
+    #chat-session-meta.open {{ display: block; }}
+    .chat-box {{
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
       overflow-y: auto;
-      padding-right: 2px;
+      padding: 2px 2px 10px;
+      margin-bottom: 0;
     }}
     .msg {{
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: 12px;
       padding: 9px 11px;
       background: var(--surface);
-      max-width: 96%;
+      max-width: 100%;
       word-break: break-word;
     }}
     .msg.user {{
       align-self: flex-end;
+      max-width: 88%;
       background: var(--surface-2);
       border-color: var(--accent);
     }}
-    .msg.assistant {{ align-self: flex-start; }}
+    .msg.assistant {{
+      align-self: flex-start;
+      width: 100%;
+    }}
     .msg-head {{
       font-size: 11px;
       color: var(--muted);
-      margin-bottom: 4px;
+      margin-bottom: 5px;
       display: flex;
       justify-content: space-between;
-      gap: 10px;
+      align-items: center;
+      gap: 8px;
     }}
-    .msg-body pre {{
+    .msg-body {{ font-size: 14px; line-height: 1.5; }}
+    .msg-body p.md-p {{ margin: 0 0 8px; }}
+    .msg-body p.md-p:last-child {{ margin-bottom: 0; }}
+    .msg-body .md-h {{
+      margin: 10px 0 5px;
+      font-weight: 700;
+      line-height: 1.3;
+    }}
+    .msg-body .md-h:first-child {{ margin-top: 2px; }}
+    .msg-body .md-h1 {{ font-size: 17px; }}
+    .msg-body .md-h2 {{ font-size: 15.5px; }}
+    .msg-body .md-h3, .msg-body .md-h4 {{ font-size: 14px; color: var(--accent); }}
+    .msg-body ul.md-list, .msg-body ol.md-list {{
+      margin: 4px 0 8px;
+      padding-left: 20px;
+    }}
+    .msg-body li {{ margin: 3px 0; }}
+    .msg-body blockquote {{
+      margin: 6px 0;
+      padding: 4px 10px;
+      border-left: 3px solid var(--accent);
+      background: var(--surface-2);
+      color: var(--muted);
+      border-radius: 0 6px 6px 0;
+    }}
+    .msg-body hr.md-hr {{
+      border: none;
+      border-top: 1px solid var(--border);
+      margin: 10px 0;
+    }}
+    .msg-body a.md-link {{
+      color: var(--accent);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+      word-break: break-all;
+    }}
+    .file-chip {{
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
       background: var(--code-bg);
-      padding: 8px;
+      border: 1px solid var(--border);
       border-radius: 6px;
+      padding: 1px 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--text);
+    }}
+    .code-block {{
+      margin: 8px 0;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      background: var(--code-bg);
+    }}
+    .code-head {{
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 4px 8px;
+      background: var(--code-head-bg);
+      font-size: 11px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }}
+    .code-copy {{
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      border-radius: 5px;
+      padding: 2px 7px;
+      font-size: 11px;
+      cursor: pointer;
+    }}
+    .code-block pre {{
+      margin: 0;
+      padding: 9px 10px;
       overflow-x: auto;
+      font-size: 12px;
+      line-height: 1.45;
+      -webkit-overflow-scrolling: touch;
+    }}
+    .code-block pre code {{
+      background: transparent;
+      padding: 0;
+      border-radius: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 12px;
     }}
     .msg-body code {{
       background: var(--code-bg);
-      padding: 1px 4px;
+      padding: 1px 5px;
       border-radius: 4px;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12.5px;
+    }}
+    .md-table-wrap {{
+      overflow-x: auto;
+      margin: 8px 0;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      -webkit-overflow-scrolling: touch;
+    }}
+    .md-table {{
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }}
+    .md-table th, .md-table td {{
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--border);
+      border-right: 1px solid var(--border);
+      text-align: left;
+      white-space: nowrap;
+    }}
+    .md-table th:last-child, .md-table td:last-child {{ border-right: none; }}
+    .md-table th {{ background: var(--surface-2); font-weight: 700; }}
+    .action-chips {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
+    }}
+    .action-chip {{
+      border: 1px solid var(--accent);
+      background: transparent;
+      color: var(--accent);
+      border-radius: 999px;
+      padding: 4px 10px;
       font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
     }}
     .tool-log {{
       font-size: 12px;
@@ -271,6 +487,33 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       border-left: 2px solid var(--accent);
       padding-left: 8px;
       margin: 4px 0 6px;
+    }}
+    .chat-composer {{
+      flex-shrink: 0;
+      background: var(--bg);
+      border-top: 1px solid var(--border);
+      padding: 7px 0 calc(8px + env(safe-area-inset-bottom));
+    }}
+    .composer-row {{
+      display: flex;
+      align-items: flex-end;
+      gap: 6px;
+    }}
+    #chat-input {{
+      flex: 1 1 auto;
+      min-width: 0;
+      min-height: 40px;
+      max-height: 120px;
+      resize: none;
+      padding: 8px 10px;
+      line-height: 1.35;
+      border-radius: 10px;
+      background: var(--surface);
+    }}
+    .composer-btn {{
+      height: 40px;
+      padding: 0 12px;
+      border-radius: 10px;
     }}
     .log-pre {{
       background: var(--code-bg);
@@ -303,7 +546,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }}
     #toast {{
       position: fixed;
-      bottom: 16px;
+      bottom: 64px;
       left: 50%;
       transform: translateX(-50%);
       background: #111827;
@@ -315,6 +558,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       pointer-events: none;
       transition: opacity 0.2s ease;
       z-index: 60;
+      max-width: 90vw;
+      text-align: center;
     }}
     #toast.show {{ opacity: 0.95; }}
   </style>
@@ -322,18 +567,18 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 <body>
   <header class="topbar">
     <div class="topbar-head">
-      <div class="brand">🌐 agy-telegram <span class="muted" style="font-weight:400;font-size:12px;">Web Cockpit</span></div>
-      <div style="display:flex;align-items:center;gap:6px;">
-        <button type="button" class="btn" id="btn-privacy-toggle" title="Toggle Privacy Mode (Telegram receives URL only)">🔓 Summary</button>
+      <div class="brand">🌐 agy-telegram <span class="brand-sub">Web Cockpit</span></div>
+      <div class="topbar-actions">
+        <button type="button" class="btn compact" id="btn-privacy-toggle" title="Toggle Privacy Mode (Telegram receives URL only)">🔓 Summary</button>
         <span id="global-busy-pill" class="status-pill">Idle</span>
-        <button type="button" class="btn" id="btn-refresh-all">🔄</button>
+        <button type="button" class="btn compact" id="btn-refresh-all" title="Refresh">🔄</button>
       </div>
     </div>
     <nav class="tablist" role="tablist" aria-label="Workspace Sections">
       <button type="button" class="tab-btn" role="tab" id="tab-board" aria-selected="true" data-tab="board">🎛️ Board</button>
       <button type="button" class="tab-btn" role="tab" id="tab-chat" aria-selected="false" data-tab="chat">💬 Chat</button>
-      <button type="button" class="tab-btn" role="tab" id="tab-schedules" aria-selected="false" data-tab="schedules">⏰ Schedules</button>
-      <button type="button" class="tab-btn" role="tab" id="tab-reports" aria-selected="false" data-tab="reports">📄 Reports &amp; Logs</button>
+      <button type="button" class="tab-btn" role="tab" id="tab-schedules" aria-selected="false" data-tab="schedules">⏰ Tasks</button>
+      <button type="button" class="tab-btn" role="tab" id="tab-reports" aria-selected="false" data-tab="reports">📄 Reports</button>
     </nav>
   </header>
 
@@ -343,7 +588,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       <div class="kpi-grid" id="board-kpis"></div>
       <div class="section-head">
         <h2>Managed Projects</h2>
-        <button type="button" class="btn" id="btn-board-refresh">🔄 Refresh</button>
+        <button type="button" class="btn compact" id="btn-board-refresh">🔄 Refresh</button>
       </div>
       <div id="board-projects"></div>
       <div class="section-head">
@@ -354,35 +599,27 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     <!-- CHAT PANEL -->
     <section id="panel-chat" class="panel" role="tabpanel">
-      <div class="card">
-        <div class="form-grid" style="margin-bottom:0;">
-          <div>
-            <label class="muted" style="font-size:11px;">Project</label>
-            <select id="chat-project-select"></select>
-          </div>
-          <div>
-            <label class="muted" style="font-size:11px;">Session Info</label>
-            <div id="chat-session-meta" class="mono" style="padding:8px 0;">-</div>
-          </div>
-          <div>
-            <label class="muted" style="font-size:11px;">Telegram Sync</label>
-            <select id="chat-sync-mode">
-              <option value="summary">Summary + Link</option>
-              <option value="link_only">🔒 Privacy Mode (URL only)</option>
-              <option value="full">Full Reply</option>
-              <option value="off">Off (Web only)</option>
-            </select>
-          </div>
-        </div>
-        <div id="chat-privacy-banner" class="privacy-banner">🔒 Privacy Mode ON — Telegram receives URL only (no prompt or summary leaves Tailscale/LAN).</div>
+      <div class="chat-toolbar">
+        <select id="chat-project-select" aria-label="Active Project"></select>
+        <select id="chat-sync-mode" aria-label="Telegram Sync Mode">
+          <option value="summary">Summary + Link</option>
+          <option value="link_only">🔒 Privacy</option>
+          <option value="full">Full Reply</option>
+          <option value="off">Off (Web)</option>
+        </select>
+        <button type="button" class="btn icon-btn" id="btn-chat-meta" title="Session details" aria-expanded="false">ℹ️</button>
       </div>
+      <div id="chat-session-meta" class="mono">-</div>
+      <div id="chat-privacy-banner" class="privacy-banner">🔒 Privacy Mode ON — Telegram receives URL only (no prompt or summary leaves Tailscale/LAN).</div>
+
       <div id="chat-messages" class="chat-box"></div>
-      <div class="card">
-        <textarea id="chat-input" placeholder="Send a prompt to the active project (Ctrl/Cmd+Enter to send)..."></textarea>
-        <div class="btn-row">
-          <button type="button" class="btn primary" id="btn-chat-send">🚀 Send</button>
-          <button type="button" class="btn" id="btn-chat-steer" style="display:none;">🎯 Steer</button>
-          <button type="button" class="btn danger" id="btn-chat-stop" style="display:none;">🛑 Stop</button>
+
+      <div class="chat-composer">
+        <div class="composer-row">
+          <textarea id="chat-input" rows="1" placeholder="Message active project..."></textarea>
+          <button type="button" class="btn primary composer-btn" id="btn-chat-send">🚀 Send</button>
+          <button type="button" class="btn composer-btn" id="btn-chat-steer" style="display:none;" title="Steer running turn">🎯</button>
+          <button type="button" class="btn danger composer-btn" id="btn-chat-stop" style="display:none;" title="Stop running turn">🛑</button>
         </div>
       </div>
     </section>
@@ -392,24 +629,24 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       <div class="card">
         <div class="card-head">
           <h2 style="margin:0;">📋 System Digest</h2>
-          <button type="button" class="btn" id="btn-refresh-digest">🔄 Refresh Digest</button>
+          <button type="button" class="btn compact" id="btn-refresh-digest">🔄 Refresh</button>
         </div>
         <div id="digest-summary" class="meta muted">Loading digest...</div>
       </div>
 
       <div class="card">
         <h2 style="margin-bottom:8px;">➕ Add Scheduled Task</h2>
-        <div class="form-grid">
-          <select id="sched-project"></select>
-          <select id="sched-kind">
+        <div class="sched-row">
+          <select id="sched-project" aria-label="Task Project"></select>
+          <select id="sched-kind" aria-label="Task Kind">
             <option value="cron">cron</option>
             <option value="heartbeat">heartbeat</option>
           </select>
-          <input id="sched-spec" placeholder="30m or 0 9 * * *" />
         </div>
-        <input id="sched-prompt" placeholder="Instruction prompt when task runs..." />
-        <div class="btn-row">
-          <button type="button" class="btn primary" id="btn-sched-add">Create Schedule</button>
+        <div class="sched-stack">
+          <input id="sched-spec" placeholder="30m or 0 9 * * *" />
+          <input id="sched-prompt" placeholder="Instruction prompt when task runs..." />
+          <button type="button" class="btn primary btn-full-mobile" id="btn-sched-add">Create Schedule</button>
         </div>
       </div>
 
@@ -423,7 +660,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     <section id="panel-reports" class="panel" role="tabpanel">
       <div class="section-head">
         <h2>📄 Saved HTML Reports</h2>
-        <button type="button" class="btn" id="btn-reports-refresh">🔄 Refresh</button>
+        <button type="button" class="btn compact" id="btn-reports-refresh">🔄 Refresh</button>
       </div>
       <div id="reports-list"></div>
 
@@ -441,16 +678,15 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
   <div id="auth-overlay">
     <div class="auth-card">
-      <h2 style="margin-bottom:6px;">🔐 Web UI Access Token</h2>
-      <p class="muted" style="margin-top:0;">Enter your gateway access token (from Telegram <code>/web</code> or <code>runtime/web_ui_token.txt</code>).</p>
-      <input id="auth-token-input" type="password" placeholder="Paste access token..." />
-      <div id="auth-error" class="meta" style="color:#ef4444;display:none;"></div>
-      <div class="btn-row">
-        <button type="button" class="btn primary" id="btn-auth-submit">Unlock</button>
+      <h2 style="margin-bottom:6px;">🔐 Unlock Web Cockpit</h2>
+      <p class="muted" style="margin-top:0;font-size:13px;">Enter the gateway Web UI token (or open the deep link from Telegram <code>/web</code>).</p>
+      <input id="auth-token-input" type="password" placeholder="Access token" autocomplete="current-password" />
+      <div id="auth-error" style="color:#ef4444;font-size:12px;margin-top:6px;display:none;"></div>
+      <div class="btn-row" style="margin-top:10px;">
+        <button type="button" class="btn primary btn-full-mobile" id="btn-auth-submit">Unlock</button>
       </div>
     </div>
   </div>
-
   <div id="toast"></div>
 
   <script>
@@ -458,36 +694,31 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     const state = {{
       activeTab: "board",
       activeProject: "",
-      data: null,
       isStreaming: false,
-      chatBusy: false,
+      data: null,
     }};
 
-    // Strip ?token= from address bar immediately while preserving #/route
-    (function sanitizeUrl() {{
-      const u = new URL(window.location.href);
-      if (u.searchParams.has("token")) {{
-        u.searchParams.delete("token");
-        const cleanSearch = u.searchParams.toString();
-        const nextUrl = u.pathname + (cleanSearch ? "?" + cleanSearch : "") + window.location.hash;
-        window.history.replaceState(null, "", nextUrl);
+    function syncTopbarHeight() {{
+      const tb = document.querySelector(".topbar");
+      if (tb) {{
+        document.documentElement.style.setProperty("--topbar-h", tb.offsetHeight + "px");
       }}
-    }})();
-
-    function toast(msg) {{
-      const el = document.getElementById("toast");
-      el.textContent = msg;
-      el.classList.add("show");
-      setTimeout(() => el.classList.remove("show"), 2000);
     }}
 
-    function esc(s) {{
-      return String(s ?? "")
+    function esc(str) {{
+      return String(str ?? "")
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;")
         .replace(/'/g, "&#39;");
+    }}
+
+    function toast(msg) {{
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      setTimeout(() => el.classList.remove("show"), 2600);
     }}
 
     function fmtAgo(ts) {{
@@ -504,14 +735,201 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       return new Date(ts * 1000).toLocaleString();
     }}
 
-    function renderMdLite(text) {{
-      let safe = esc(text || "");
-      safe = safe.replace(/```([a-zA-Z0-9_-]*)\\n([\\s\\S]*?)```/g, (_, lang, code) => "<pre><code>" + code + "</code></pre>");
-      safe = safe.replace(/`([^`]+)`/g, "<code>$1</code>");
-      safe = safe.replace(/\\*\\*([^*]+)\\*\\*/g, "<strong>$1</strong>");
-      safe = safe.replace(/\\n/g, "<br>");
-      return safe;
+    window.copyCodeBlock = function(btn) {{
+      const codeEl = btn.closest(".code-block")?.querySelector("code");
+      const raw = codeEl ? codeEl.textContent || "" : "";
+      if (!raw) return;
+      const done = () => {{
+        btn.textContent = "✅ Copied";
+        setTimeout(() => {{ btn.textContent = "📋 Copy"; }}, 1400);
+      }};
+      if (navigator.clipboard && navigator.clipboard.writeText) {{
+        navigator.clipboard.writeText(raw).then(done).catch(() => fallbackCopy(raw, done));
+      }} else {{
+        fallbackCopy(raw, done);
+      }}
+    }};
+
+    function fallbackCopy(text, onDone) {{
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {{
+        document.execCommand("copy");
+        if (onDone) onDone();
+      }} catch (e) {{}}
+      ta.remove();
     }}
+
+    function renderInline(line) {{
+      const inlineCodes = [];
+      let s = String(line ?? "").replace(/`([^`\\n]+)`/g, (_, code) => {{
+        const idx = inlineCodes.length;
+        inlineCodes.push("<code>" + esc(code) + "</code>");
+        return "\\x00IC_" + idx + "\\x00";
+      }});
+      s = esc(s);
+      s = s.replace(/\\[([^\\]]+)\\]\\(([^)\\s]+)\\)/g, (_, label, url) => {{
+        if (/^https?:\\/\\//i.test(url)) {{
+          return `<a class="md-link" href="${{url}}" target="_blank" rel="noopener noreferrer">${{label}}</a>`;
+        }}
+        if (/^file:\\/\\//i.test(url)) {{
+          return `<span class="file-chip" title="${{url}}">📄 ${{label}}</span>`;
+        }}
+        return label;
+      }});
+      s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+      s = s.replace(/\\*\\*([^*]+)\\*\\*/g, "<strong>$1</strong>");
+      s = s.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+      s = s.replace(/(^|[^\\w*])\\*([^*\\n]+)\\*(?!\\w)/g, "$1<em>$2</em>");
+      s = s.replace(/\\x00IC_(\\d+)\\x00/g, (_, i) => inlineCodes[Number(i)] || "");
+      return s;
+    }}
+
+    function isTableSep(line) {{
+      return /^\\s*\\|?(?:\\s*:?-{2,}:?\\s*\\|)+\\s*:?-{2,}:?\\s*\\|?\\s*$/.test(line || "");
+    }}
+
+    function splitTableRow(line) {{
+      return String(line || "")
+        .trim()
+        .replace(/^\\|/, "")
+        .replace(/\\|$/, "")
+        .split("|")
+        .map((c) => renderInline(c.trim()));
+    }}
+
+    function renderMarkdown(text) {{
+      const codeBlocks = [];
+      let src = String(text ?? "").replace(/```([a-zA-Z0-9_.+-]*)\\r?\\n([\\s\\S]*?)```/g, (_, lang, code) => {{
+        const idx = codeBlocks.length;
+        const langLbl = esc(lang || "code");
+        codeBlocks.push(
+          `<div class="code-block"><div class="code-head"><span>${{langLbl}}</span><button type="button" class="code-copy" onclick="copyCodeBlock(this)">📋 Copy</button></div><pre><code>${{esc(code.replace(/\\n$/, ""))}}</code></pre></div>`
+        );
+        return "\\n\\x00CB_" + idx + "\\x00\\n";
+      }});
+
+      const lines = src.split(/\\r?\\n/);
+      const out = [];
+      let i = 0;
+      let pBuf = [];
+
+      const flushPara = () => {{
+        if (!pBuf.length) return;
+        out.push(`<p class="md-p">${{pBuf.map((l) => renderInline(l)).join("<br>")}}</p>`);
+        pBuf = [];
+      }};
+
+      while (i < lines.length) {{
+        const line = lines[i];
+        const cbMatch = line.trim().match(/^\\x00CB_(\\d+)\\x00$/);
+        if (cbMatch) {{
+          flushPara();
+          out.push(codeBlocks[Number(cbMatch[1])] || "");
+          i++;
+          continue;
+        }}
+        if (!line.trim()) {{
+          flushPara();
+          i++;
+          continue;
+        }}
+        if (/^\\s*(?:---|___|\\*\\*\\*)\\s*$/.test(line)) {{
+          flushPara();
+          out.push('<hr class="md-hr" />');
+          i++;
+          continue;
+        }}
+        const hMatch = line.match(/^\\s*(#{{1,4}})\\s+(.+)$/);
+        if (hMatch) {{
+          flushPara();
+          const lvl = hMatch[1].length;
+          out.push(`<h${{lvl}} class="md-h md-h${{lvl}}">${{renderInline(hMatch[2])}}</h${{lvl}}>`);
+          i++;
+          continue;
+        }}
+        if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {{
+          flushPara();
+          const headers = splitTableRow(line);
+          i += 2;
+          const rows = [];
+          while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {{
+            rows.push(splitTableRow(lines[i]));
+            i++;
+          }}
+          const thHtml = headers.map((h) => `<th>${{h}}</th>`).join("");
+          const trHtml = rows.map((r) => `<tr>${{r.map((c) => `<td>${{c}}</td>`).join("")}}</tr>`).join("");
+          out.push(`<div class="md-table-wrap"><table class="md-table"><thead><tr>${{thHtml}}</tr></thead><tbody>${{trHtml}}</tbody></table></div>`);
+          continue;
+        }}
+        if (/^\\s*>\\s?/.test(line)) {{
+          flushPara();
+          const qLines = [];
+          while (i < lines.length && /^\\s*>\\s?/.test(lines[i])) {{
+            qLines.push(lines[i].replace(/^\\s*>\\s?/, ""));
+            i++;
+          }}
+          out.push(`<blockquote>${{qLines.map((l) => renderInline(l)).join("<br>")}}</blockquote>`);
+          continue;
+        }}
+        if (/^\\s*[-*•]\\s+/.test(line)) {{
+          flushPara();
+          const items = [];
+          while (i < lines.length && /^\\s*[-*•]\\s+/.test(lines[i])) {{
+            items.push(`<li>${{renderInline(lines[i].replace(/^\\s*[-*•]\\s+/, ""))}}</li>`);
+            i++;
+          }}
+          out.push(`<ul class="md-list">${{items.join("")}}</ul>`);
+          continue;
+        }}
+        if (/^\\s*\\d+\\.\\s+/.test(line)) {{
+          flushPara();
+          const items = [];
+          while (i < lines.length && /^\\s*\\d+\\.\\s+/.test(lines[i])) {{
+            items.push(`<li>${{renderInline(lines[i].replace(/^\\s*\\d+\\.\\s+/, ""))}}</li>`);
+            i++;
+          }}
+          out.push(`<ol class="md-list">${{items.join("")}}</ol>`);
+          continue;
+        }}
+        pBuf.push(line);
+        i++;
+      }}
+      flushPara();
+      return out.join("");
+    }}
+
+    function renderMdLite(text) {{
+      return renderMarkdown(text);
+    }}
+
+    function renderActionChipsHtml(actions) {{
+      if (!Array.isArray(actions) || !actions.length) return "";
+      const btns = actions.map((a) => {{
+        const lbl = esc(a.label || a.action || "Action");
+        const act = esc(a.action || a.label || "");
+        return `<button type="button" class="action-chip" data-action="${{act}}" onclick="runChatAction(this)">${{lbl}}</button>`;
+      }}).join("");
+      return `<div class="action-chips">${{btns}}</div>`;
+    }}
+
+    window.runChatAction = function(btn) {{
+      const act = btn.getAttribute("data-action") || btn.textContent || "";
+      const input = document.getElementById("chat-input");
+      if (!input || !act) return;
+      input.value = act;
+      input.dispatchEvent(new Event("input"));
+      if (!state.isStreaming && !act.startsWith("/")) {{
+        sendChatPrompt();
+      }} else {{
+        input.focus();
+        toast("Ready in input box");
+      }}
+    }};
 
     function stripStreamingProtocolTags(text) {{
       let out = String(text || "");
@@ -519,7 +937,6 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       out = out.replace(/\\[AGY_ACTIONS\\][\\s\\S]*?\\[END_AGY_ACTIONS\\]/gi, "");
       out = out.replace(/\\[AGY_FILE\\][\\s\\S]*?\\[END_AGY_FILE\\]/gi, "\\n[📄 Report attached]\\n");
       out = out.replace(/\\[AGY_IPC[^\\]]*\\][\\s\\S]*?\\[END_AGY_IPC\\]/gi, "");
-      // Hide incomplete trailing protocol blocks while still streaming
       for (const marker of ["[AGY_VOICE", "[AGY_ACTIONS", "[AGY_FILE", "[AGY_IPC"]) {{
         const idx = out.indexOf(marker);
         if (idx !== -1) {{
@@ -550,12 +967,14 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       const valid = ["board", "chat", "schedules", "reports"];
       if (!valid.includes(tab)) tab = "board";
       state.activeTab = tab;
+      document.body.classList.toggle("tab-chat", tab === "chat");
       document.querySelectorAll(".tab-btn").forEach((btn) => {{
         btn.setAttribute("aria-selected", btn.dataset.tab === tab ? "true" : "false");
       }});
       document.querySelectorAll(".panel").forEach((p) => {{
         p.classList.toggle("active", p.id === "panel-" + tab);
       }});
+      syncTopbarHeight();
       if (projOverride) {{
         state.activeProject = projOverride;
       }}
@@ -659,11 +1078,11 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             <div class="meta"><strong>Latest:</strong> ${{esc(p.last_summary || "No heartbeat summary yet")}}</div>
             <div class="meta mono muted">${{esc(p.path)}}</div>
             <div class="btn-row">
-              <button type="button" class="btn primary" onclick="openProjectChat('${{esc(p.name)}}')">💬 Open Chat</button>
-              <button type="button" class="btn" onclick="setProjectStatus('${{esc(p.name)}}', '${{nextStatus}}')">${{toggleLabel}}</button>
-              ${{p.status !== "stopped" ? `<button type="button" class="btn danger" onclick="setProjectStatus('${{esc(p.name)}}', 'stopped')">🛑 Stop</button>` : ""}}
-              <button type="button" class="btn" onclick="editProjectRole('${{esc(p.name)}}', '${{esc(p.role || "")}}')">🏷️ Role</button>
-              <button type="button" class="btn" onclick="initProjectRule('${{esc(p.name)}}')">🧩 Init Rule</button>
+              <button type="button" class="btn compact primary" onclick="openProjectChat('${{esc(p.name)}}')">💬 Open Chat</button>
+              <button type="button" class="btn compact" onclick="setProjectStatus('${{esc(p.name)}}', '${{nextStatus}}')">${{toggleLabel}}</button>
+              ${{p.status !== "stopped" ? `<button type="button" class="btn compact danger" onclick="setProjectStatus('${{esc(p.name)}}', 'stopped')">🛑 Stop</button>` : ""}}
+              <button type="button" class="btn compact" onclick="editProjectRole('${{esc(p.name)}}', '${{esc(p.role || "")}}')">🏷️ Role</button>
+              <button type="button" class="btn compact" onclick="initProjectRule('${{esc(p.name)}}')">🧩 Rule</button>
             </div>
           </div>
         `;
@@ -682,7 +1101,6 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       `).join("") : '<div class="card muted">No events recorded yet.</div>';
       document.getElementById("board-events").innerHTML = evHtml;
 
-      // Populate project dropdowns
       const opts = projects.map((p) => `<option value="${{esc(p.name)}}">${{esc(p.name)}} (${{esc(p.status)}})</option>`).join("");
       const chatSel = document.getElementById("chat-project-select");
       const schedSel = document.getElementById("sched-project");
@@ -695,14 +1113,12 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         chatSel.value = state.activeProject;
       }}
 
-      // Digest summary
       document.getElementById("digest-summary").innerHTML = `
         <strong>Projects:</strong> ${{counts.total ?? 0}} total (${{counts.active ?? 0}} active) ·
         <strong>Runs (24h):</strong> ${{counts.runs_total ?? 0}} (✅ ${{counts.runs_success ?? 0}}, ❌ ${{counts.runs_error ?? 0}}) ·
         <strong>Alerts:</strong> ${{counts.alerts_count ?? 0}}
       `;
 
-      // Schedules list
       const schedHtml = schedules.length ? schedules.map((t) => `
         <div class="card">
           <div class="card-head">
@@ -716,9 +1132,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           <div class="meta">${{esc(t.prompt)}}</div>
           <div class="meta muted" style="font-size:12px;">Runs: ${{t.run_count || 0}} · Last: ${{esc(t.last_status || "never")}} · Next: ${{esc(t.enabled ? fmtTs(t.next_run_at) : "paused")}}</div>
           <div class="btn-row">
-            <button type="button" class="btn" onclick="toggleSchedule('${{esc(t.task_id)}}')">${{t.enabled ? "⏸️ Pause" : "▶️ Resume"}}</button>
-            <button type="button" class="btn" onclick="runSchedule('${{esc(t.task_id)}}')">▶ Run Now</button>
-            <button type="button" class="btn danger" onclick="deleteSchedule('${{esc(t.task_id)}}')">🗑 Delete</button>
+            <button type="button" class="btn compact" onclick="toggleSchedule('${{esc(t.task_id)}}')">${{t.enabled ? "⏸️ Pause" : "▶️ Resume"}}</button>
+            <button type="button" class="btn compact" onclick="runSchedule('${{esc(t.task_id)}}')">▶ Run Now</button>
+            <button type="button" class="btn compact danger" onclick="deleteSchedule('${{esc(t.task_id)}}')">🗑 Delete</button>
           </div>
         </div>
       `).join("") : '<div class="card muted">No scheduled tasks configured yet.</div>';
@@ -751,7 +1167,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     window.initProjectRule = async function(name) {{
       try {{
-        const res = await apiFetch(`/api/projects/${{encodeURIComponent(name)}}/init-rule`, {{ method: "POST", body: "{{}}" }});
+        await apiFetch(`/api/projects/${{encodeURIComponent(name)}}/init-rule`, {{ method: "POST", body: "{{}}" }});
         toast(`Installed rule for ${{name}}`);
         await refreshState();
       }} catch (err) {{ toast(err.message); }}
@@ -775,37 +1191,43 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     window.runSchedule = async function(tid) {{
       try {{
         await apiFetch(`/api/schedules/${{encodeURIComponent(tid)}}/run`, {{ method: "POST", body: "{{}}" }});
-        toast(`Triggered ${{tid}}`);
+        toast("Scheduled task triggered");
       }} catch (err) {{ toast(err.message); }}
     }};
 
     window.deleteSchedule = async function(tid) {{
       try {{
         await apiFetch(`/api/schedules/${{encodeURIComponent(tid)}}`, {{ method: "DELETE" }});
-        toast(`Deleted ${{tid}}`);
+        toast("Schedule deleted");
         await refreshState();
       }} catch (err) {{ toast(err.message); }}
     }};
 
     async function loadChatHistory() {{
-      const proj = document.getElementById("chat-project-select").value || state.activeProject;
-      if (!proj) return;
-      state.activeProject = proj;
+      const proj = document.getElementById("chat-project-select").value || state.activeProject || "default";
       try {{
         const res = await apiFetch(`/api/chat/history?project=${{encodeURIComponent(proj)}}`);
         const conv = res.conversation_id ? res.conversation_id.slice(0, 8) + "..." : "(new)";
         document.getElementById("chat-session-meta").textContent = `${{proj}} · conv=${{conv}} · model=${{res.model || "default"}}`;
         const box = document.getElementById("chat-messages");
         const msgs = res.messages || [];
-        box.innerHTML = msgs.length ? msgs.map((m) => `
-          <div class="msg ${{m.role === "user" ? "user" : "assistant"}}">
-            <div class="msg-head">
-              <span>${{m.role === "user" ? "🧑 You" : "🤖 agy"}} (${{esc(m.source || "web")}})</span>
-              <span>${{esc(fmtTs(m.timestamp))}}</span>
+        box.innerHTML = msgs.length ? msgs.map((m) => {{
+          const toolsHtml = Array.isArray(m.tools) && m.tools.length
+            ? `<div class="tool-log">${{m.tools.map((t) => `<div>${{esc(t)}}</div>`).join("")}}</div>`
+            : "";
+          const actionsHtml = m.role === "assistant" ? renderActionChipsHtml(m.actions) : "";
+          return `
+            <div class="msg ${{m.role === "user" ? "user" : "assistant"}}">
+              <div class="msg-head">
+                <span>${{m.role === "user" ? "🧑 You" : "🤖 agy"}} (${{esc(m.source || "web")}})</span>
+                <span>${{esc(fmtTs(m.timestamp))}}</span>
+              </div>
+              ${{toolsHtml}}
+              <div class="msg-body">${{renderMarkdown(m.text)}}</div>
+              ${{actionsHtml}}
             </div>
-            <div class="msg-body">${{renderMdLite(m.text)}}</div>
-          </div>
-        `).join("") : '<div class="card muted">No shared messages recorded for this project yet.</div>';
+          `;
+        }}).join("") : '<div class="card muted">No shared messages recorded for this project yet.</div>';
         box.scrollTop = box.scrollHeight;
       }} catch (err) {{
         if (err.message !== "Authentication required") toast(err.message);
@@ -820,6 +1242,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
       state.isStreaming = true;
       input.value = "";
+      input.style.height = "auto";
       document.getElementById("btn-chat-send").disabled = true;
       document.getElementById("btn-chat-steer").style.display = "inline-flex";
       document.getElementById("btn-chat-stop").style.display = "inline-flex";
@@ -836,7 +1259,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           <span>🧑 You (web)</span>
           <span>Just now</span>
         </div>
-        <div class="msg-body">${{renderMdLite(prompt)}}</div>
+        <div class="msg-body">${{renderMarkdown(prompt)}}</div>
       `;
       box.appendChild(userBubble);
 
@@ -909,7 +1332,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             }} else if (ev.type === "status") {{
               phaseLabel = "🧠 " + (ev.text || "Thinking...");
             }} else if (ev.type === "ping") {{
-              // Timer updates elapsed clock smoothly; keepalive keeps stream open
+              // Keepalive
             }} else if (ev.type === "tool") {{
               phaseLabel = "⚙️ Running tools...";
               sTools.style.display = "block";
@@ -927,12 +1350,16 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               phaseLabel = "✍️ Streaming...";
               accText += ev.text || "";
               const cleaned = stripStreamingProtocolTags(accText);
-              sText.innerHTML = cleaned ? renderMdLite(cleaned) : '<span class="muted">Preparing output...</span>';
+              sText.innerHTML = cleaned ? renderMarkdown(cleaned) : '<span class="muted">Preparing output...</span>';
             }} else if (ev.type === "done") {{
               isFinished = true;
               if (ev.text) accText = ev.text;
               const cleanedDone = stripStreamingProtocolTags(accText);
-              sText.innerHTML = renderMdLite(cleanedDone || accText);
+              sText.innerHTML = renderMarkdown(cleanedDone || accText);
+              const actsHtml = renderActionChipsHtml(ev.actions);
+              if (actsHtml) {{
+                liveBubble.insertAdjacentHTML("beforeend", actsHtml);
+              }}
               sStat.textContent = "✅ Done (" + (ev.duration_seconds || 0).toFixed(1) + "s)";
             }} else if (ev.type === "error") {{
               isFinished = true;
@@ -978,7 +1405,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               <span class="muted" style="font-size:12px;">${{Math.round((r.size || 0) / 1024)}} KB · ${{esc(fmtTs(r.mtime))}}</span>
             </div>
             <div class="btn-row">
-              <a class="btn primary" href="${{esc(r.url)}}" target="_blank" rel="noopener noreferrer">🌐 Open Report</a>
+              <a class="btn compact primary" href="${{esc(r.url)}}" target="_blank" rel="noopener noreferrer">🌐 Open Report</a>
             </div>
           </div>
         `).join("") : '<div class="card muted">No saved HTML reports in runtime/artifacts/.</div>';
@@ -994,6 +1421,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       btn.addEventListener("click", () => setHashRoute(btn.dataset.tab, btn.dataset.tab === "chat" ? state.activeProject : ""));
     }});
     window.addEventListener("hashchange", applyHashRoute);
+    window.addEventListener("resize", syncTopbarHeight);
 
     document.getElementById("btn-refresh-all").addEventListener("click", () => {{
       refreshState();
@@ -1003,6 +1431,13 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     document.getElementById("btn-board-refresh").addEventListener("click", refreshState);
     document.getElementById("btn-refresh-digest").addEventListener("click", refreshState);
     document.getElementById("btn-reports-refresh").addEventListener("click", loadReportsAndLogs);
+
+    document.getElementById("btn-chat-meta").addEventListener("click", () => {{
+      const meta = document.getElementById("chat-session-meta");
+      const btn = document.getElementById("btn-chat-meta");
+      const open = meta.classList.toggle("open");
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+    }});
 
     document.getElementById("chat-project-select").addEventListener("change", (e) => {{
       setHashRoute("chat", e.target.value);
@@ -1031,18 +1466,22 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     document.getElementById("chat-sync-mode").addEventListener("change", (e) => {{
       const val = e.target.value;
-      updateTelegramSyncMode(
-        {{ mode: val }},
-        "Telegram sync: " + val
-      );
+      updateTelegramSyncMode({{ mode: val }}, "Telegram sync: " + val);
     }});
-    document.getElementById("btn-chat-send").addEventListener("click", sendChatPrompt);
-    document.getElementById("chat-input").addEventListener("keydown", (e) => {{
+
+    const chatInputEl = document.getElementById("chat-input");
+    chatInputEl.addEventListener("input", () => {{
+      chatInputEl.style.height = "auto";
+      chatInputEl.style.height = Math.min(chatInputEl.scrollHeight, 120) + "px";
+    }});
+    chatInputEl.addEventListener("keydown", (e) => {{
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {{
         e.preventDefault();
         sendChatPrompt();
       }}
     }});
+    document.getElementById("btn-chat-send").addEventListener("click", sendChatPrompt);
+
     document.getElementById("btn-chat-steer").addEventListener("click", async () => {{
       const inst = window.prompt("Steer instruction for running turn:");
       if (!inst) return;
@@ -1157,6 +1596,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
     }});
 
+    syncTopbarHeight();
     refreshState().then(() => {{
       applyHashRoute();
       if (state.data) connectEventStream();

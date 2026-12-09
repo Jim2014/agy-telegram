@@ -79,6 +79,23 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
     tool_visible = asyncio.Event()
     release_reply = asyncio.Event()
 
+    rich_md = (
+        "### Summary\n"
+        "- Item **one** with [demo.py](file:///tmp/demo.py)\n"
+        "- Item `code`\n\n"
+        "```python\n"
+        "print(42)\n"
+        "```\n\n"
+        "Confidential E2E Answer 42"
+    )
+    full_response = (
+        f"{rich_md}\n\n"
+        "[AGY_ACTIONS]\n"
+        "- 🧪 Run Smoke Check: pytest -q\n"
+        "[END_AGY_ACTIONS]\n\n"
+        '[AGY_VOICE lang="en"]\nDone.\n[END_AGY_VOICE]'
+    )
+
     async def controlled_stream(self, prompt, **kwargs):
         yield AgyEvent(type="init", conversation_id="conv-pw-e2e-1")
         yield AgyEvent(
@@ -90,10 +107,10 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
         )
         tool_visible.set()
         await release_reply.wait()
-        yield AgyEvent(type="text_delta", text_delta="Confidential E2E Answer 42")
+        yield AgyEvent(type="text_delta", text_delta=rich_md)
         yield AgyEvent(
             type="result",
-            response='Confidential E2E Answer 42\n\n[AGY_VOICE lang="en"]\nDone.\n[END_AGY_VOICE]',
+            response=full_response,
             duration_seconds=1.1,
             usage={"total_tokens": 21},
         )
@@ -152,6 +169,23 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 )
                 assert has_overflow is False
 
+                # All 4 tabs fit within 390px mobile viewport without clipping
+                tab_boxes = await page.evaluate(
+                    "Array.from(document.querySelectorAll('.tab-btn')).map(b => {"
+                    "  const r = b.getBoundingClientRect();"
+                    "  return {id: b.id, left: r.left, right: r.right};"
+                    "})"
+                )
+                assert len(tab_boxes) == 4
+                assert all(tb["left"] >= 0 and tb["right"] <= 390.5 for tb in tab_boxes)
+
+                # Board KPIs form a clean 2x2 grid on 390px mobile
+                kpi_rows = await page.evaluate(
+                    "Array.from(document.querySelectorAll('#board-kpis .kpi')).map(k => Math.round(k.getBoundingClientRect().top))"
+                )
+                assert len(kpi_rows) == 4
+                assert kpi_rows[0] == kpi_rows[1] and kpi_rows[2] == kpi_rows[3] and kpi_rows[2] > kpi_rows[0]
+
                 # Flow 2: Toggle Privacy Mode ON from Web UI topbar
                 await page.click("#btn-privacy-toggle")
                 await page.locator("#btn-privacy-toggle.privacy-on").wait_for(
@@ -161,10 +195,13 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 assert "Privacy" in (await page.locator("#btn-privacy-toggle").inner_text())
                 assert e2e_bot.control_plane.get_setting("telegram_sync_web_turns") == "link_only"
 
-                # Flow 3: Open Chat, verify optimistic bubble + live tools BEFORE release, then Privacy sync
+                # Flow 3: Open Chat, verify composer fits viewport + live tools BEFORE release, then Privacy sync
                 await page.locator("#board-projects .card button", has_text="Open Chat").first.click()
                 await page.locator("#chat-privacy-banner").wait_for(state="visible", timeout=5000)
                 assert (await page.locator("#chat-sync-mode").input_value()) == "link_only"
+
+                send_box = await page.locator("#btn-chat-send").bounding_box()
+                assert send_box is not None and send_box["y"] + send_box["height"] <= 844
 
                 await page.fill("#chat-input", "Private mobile prompt XYZ")
                 await page.click("#btn-chat-send")
@@ -177,14 +214,25 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 assert release_reply.is_set() is False
 
                 release_reply.set()
-                await page.locator("#chat-messages .msg.assistant").filter(
+                assistant_msg = page.locator("#chat-messages .msg.assistant").filter(
                     has_text="Confidential E2E Answer 42"
-                ).wait_for(state="visible", timeout=5000)
+                )
+                await assistant_msg.wait_for(state="visible", timeout=5000)
                 await page.wait_for_function(
                     "() => !document.getElementById('btn-chat-send').disabled",
                     timeout=5000,
                 )
                 await asyncio.sleep(0.05)
+
+                # Rich Markdown DOM & zero raw syntax check
+                rendered_text = await assistant_msg.inner_text()
+                assert "###" not in rendered_text
+                assert "file:///tmp/demo.py" not in rendered_text
+                assert await assistant_msg.locator("h3").filter(has_text="Summary").count() == 1
+                assert await assistant_msg.locator("ul li").count() == 2
+                assert await assistant_msg.locator("pre code").filter(has_text="print(42)").count() == 1
+                assert await assistant_msg.locator(".file-chip").filter(has_text="demo.py").count() == 1
+                assert await assistant_msg.locator(".action-chip").filter(has_text="Run Smoke Check").count() == 1
 
                 assert e2e_bot.client.send_message.await_count >= 1
                 tg_text = e2e_bot.client.send_message.call_args_list[-1][1]["text"]
