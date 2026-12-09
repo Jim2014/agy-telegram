@@ -1723,6 +1723,17 @@ async def handle_callback_query(bot: Any, callback_query: Dict[str, Any]) -> Non
         else:
             await bot._safe_answer_callback_query(cq_id, text="Task not found", show_alert=True)
 
+    elif data.startswith("webhost:"):
+        mode = data[len("webhost:"):].strip().lower()
+        web_ui = getattr(bot, "web_ui", None)
+        if web_ui is None or not getattr(web_ui, "is_running", False):
+            await bot._safe_answer_callback_query(cq_id, text="Web UI is not running", show_alert=True)
+            return
+        web_ui.set_host_mode(mode)
+        label = "Tailscale" if web_ui.get_effective_host_mode() == "tailscale" else "LAN"
+        await bot._safe_answer_callback_query(cq_id, text=f"Web UI host: {label}")
+        await handle_cmd_web(bot, chat_id, edit_message_id=message_id)
+
     elif data.startswith("dec:"):
         idx_str = data[4:].strip()
         opt_text = ""
@@ -2074,8 +2085,13 @@ async def handle_cmd_digest(bot: Any, chat_id: int, arg: str = "") -> None:
     await bot._safe_send_message(chat_id=chat_id, text=msg)
 
 
-async def handle_cmd_web(bot: Any, chat_id: int) -> None:
-    """Display live parallel Web UI URLs with auto-auth links or setup instructions."""
+async def handle_cmd_web(
+    bot: Any,
+    chat_id: int,
+    arg: str = "",
+    edit_message_id: Optional[int] = None,
+) -> None:
+    """Display live parallel Web UI URLs with auto-auth links and LAN/Tailscale switcher."""
     web_ui = getattr(bot, "web_ui", None)
     if web_ui is None or not getattr(web_ui, "is_running", False):
         await bot._safe_send_message(
@@ -2090,6 +2106,16 @@ async def handle_cmd_web(bot: Any, chat_id: int) -> None:
         )
         return
 
+    clean_arg = (arg or "").strip().lower()
+    if clean_arg in ("lan", "local", "ts", "tailscale", "auto", "default"):
+        web_ui.set_host_mode("" if clean_arg in ("auto", "default") else clean_arg)
+
+    from gateway.lan_media import detect_lan_ip, detect_tailscale_ip
+
+    eff_mode = web_ui.get_effective_host_mode()
+    resolved_host = web_ui.resolve_public_host()
+    mode_label = "Tailscale" if eff_mode == "tailscale" else "LAN"
+
     session = bot.session_manager.get_session(chat_id)
     active_proj = session.active_project or "default"
     board_url = web_ui.build_url(path="/", fragment="/board")
@@ -2099,15 +2125,38 @@ async def handle_cmd_web(bot: Any, chat_id: int) -> None:
 
     lines = [
         "🌐 <b>agy-telegram Parallel Web Cockpit</b>",
-        f"• <b>Host:</b> <code>{escape_html(web_ui.resolve_public_host())}:{web_ui.port}</code>",
+        f"• <b>Host:</b> <code>{escape_html(resolved_host)}:{web_ui.port}</code> ({mode_label})",
         f"• <b>Auth:</b> <code>{'Token-protected (cookie session)' if web_ui.auth_enabled else 'Disabled'}</code>\n",
         f"• 🎛️ <a href=\"{escape_html(board_url or '')}\">Open Control Board</a>",
         f"• 💬 <a href=\"{escape_html(chat_url or '')}\">Open Shared Chat ({escape_html(active_proj)})</a>",
         f"• ⏰ <a href=\"{escape_html(sched_url or '')}\">Open Schedules &amp; Digest</a>",
         f"• 📄 <a href=\"{escape_html(rep_url or '')}\">Open Reports &amp; Logs</a>",
-        "\n<i>Links sign you in automatically via cookie and share live data with Telegram.</i>",
+        "\n<i>Tap below or use /web lan | /web ts to switch host IP anytime.</i>",
     ]
-    await bot._safe_send_message(chat_id=chat_id, text="\n".join(lines))
+    lan_ip = detect_lan_ip()
+    ts_ip = detect_tailscale_ip()
+    row = [
+        {
+            "text": f"{'✅ ' if eff_mode == 'lan' else ''}🏠 LAN ({lan_ip})",
+            "callback_data": "webhost:lan",
+        }
+    ]
+    if ts_ip:
+        row.append({
+            "text": f"{'✅ ' if eff_mode == 'tailscale' else ''}🔒 Tailscale ({ts_ip})",
+            "callback_data": "webhost:tailscale",
+        })
+    reply_markup = {"inline_keyboard": [row]}
+    msg_text = "\n".join(lines)
+    if edit_message_id is not None:
+        await bot._safe_edit_message_text(
+            chat_id=chat_id,
+            message_id=edit_message_id,
+            text=msg_text,
+            reply_markup=reply_markup,
+        )
+    else:
+        await bot._safe_send_message(chat_id=chat_id, text=msg_text, reply_markup=reply_markup)
 
 
 if __name__ == "__main__":

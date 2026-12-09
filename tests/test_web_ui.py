@@ -1059,3 +1059,48 @@ async def test_web_ui_boot_id_in_state_and_sse_connected(web_bot: AgyTelegramBot
                 assert ev["boot_id"] == web_bot.web_ui.boot_id
     finally:
         await web_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_web_ui_host_mode_switch_lan_and_tailscale(web_bot: AgyTelegramBot, monkeypatch) -> None:
+    monkeypatch.setattr("gateway.web_ui.detect_lan_ip", lambda: "192.168.1.50")
+    monkeypatch.setattr("gateway.web_ui.detect_tailscale_ip", lambda: "100.64.0.9")
+    monkeypatch.setattr("gateway.lan_media.detect_lan_ip", lambda: "192.168.1.50")
+    monkeypatch.setattr("gateway.lan_media.detect_tailscale_ip", lambda: "100.64.0.9")
+    web_bot.web_ui.public_host = "tailscale"
+
+    port = await web_bot.web_ui.start()
+    web_bot.web_ui.bind_host = "0.0.0.0"
+    try:
+        assert web_bot.web_ui.resolve_public_host() == "100.64.0.9"
+
+        sent = []
+        edited = []
+
+        async def fake_send(chat_id, text, reply_markup=None, **kwargs):
+            sent.append((text, reply_markup))
+
+        async def fake_edit(chat_id, message_id, text, reply_markup=None, **kwargs):
+            edited.append((message_id, text, reply_markup))
+
+        async def fake_answer(cq_id, text="", show_alert=False):
+            return True
+
+        monkeypatch.setattr(web_bot, "_safe_send_message", fake_send)
+        monkeypatch.setattr(web_bot, "_safe_edit_message_text", fake_edit)
+        monkeypatch.setattr(web_bot, "_safe_answer_callback_query", fake_answer)
+
+        await web_bot.handle_cmd_web(100, "lan")
+        assert web_bot.web_ui.resolve_public_host() == "192.168.1.50"
+        assert "192.168.1.50" in sent[-1][0]
+        assert sent[-1][1]["inline_keyboard"][0][0]["callback_data"] == "webhost:lan"
+
+        await web_bot.handle_callback_query({
+            "id": "cq-1",
+            "data": "webhost:tailscale",
+            "message": {"message_id": 42, "chat": {"id": 100}},
+        })
+        assert web_bot.web_ui.resolve_public_host() == "100.64.0.9"
+        assert edited and edited[-1][0] == 42 and "100.64.0.9" in edited[-1][1]
+    finally:
+        await web_bot.web_ui.stop()

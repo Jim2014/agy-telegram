@@ -131,6 +131,38 @@ class WebUIServer:
                 source=source,
             )
 
+    def get_host_mode(self) -> str:
+        """Return persisted Web UI host mode ('lan', 'tailscale', or '' for config default)."""
+        cp = getattr(self.bot, "control_plane", None)
+        if cp is not None and hasattr(cp, "get_setting"):
+            val = str(cp.get_setting("web_ui_host_mode", "") or "").strip().lower()
+            if val in ("lan", "tailscale"):
+                return val
+        return ""
+
+    def set_host_mode(self, mode: str) -> str:
+        """Persist Web UI host mode ('lan', 'tailscale', or ''/auto) in ControlPlaneDB."""
+        norm = (mode or "").strip().lower()
+        if norm in ("ts", "tailscale"):
+            norm = "tailscale"
+        elif norm in ("local", "lan"):
+            norm = "lan"
+        else:
+            norm = ""
+        cp = getattr(self.bot, "control_plane", None)
+        if cp is not None and hasattr(cp, "set_setting"):
+            cp.set_setting("web_ui_host_mode", norm)
+        return norm
+
+    def get_effective_host_mode(self) -> str:
+        """Return the effective host mode ('lan' or 'tailscale') currently in use."""
+        override = self.get_host_mode()
+        if override:
+            return override
+        if (self.public_host or "").strip().lower() == "tailscale":
+            return "tailscale"
+        return "lan"
+
     def resolve_bind_host(self) -> str:
         """Resolve TCP bind host ('tailscale' binds directly to the Tailscale IPv4 interface)."""
         if self.bind_host.lower() == "tailscale":
@@ -139,6 +171,15 @@ class WebUIServer:
 
     def resolve_public_host(self) -> str:
         """Resolve the public/LAN/Tailscale host embedded in clickable Web UI deep links."""
+        override = self.get_host_mode()
+        if override == "lan":
+            bind_resolved = self.resolve_bind_host()
+            if bind_resolved in ("127.0.0.1", "localhost"):
+                return "127.0.0.1"
+            return detect_lan_ip()
+        if override == "tailscale":
+            return detect_tailscale_ip() or detect_lan_ip()
+
         if self.public_host:
             if self.public_host.lower() == "tailscale":
                 return detect_tailscale_ip() or detect_lan_ip()

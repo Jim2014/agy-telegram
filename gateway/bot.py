@@ -978,7 +978,7 @@ class AgyTelegramBot:
         elif canonical_cmd == "board":
             await self.handle_cmd_board(chat_id, arg)
         elif canonical_cmd == "web":
-            await self.handle_cmd_web(chat_id)
+            await self.handle_cmd_web(chat_id, arg)
         elif canonical_cmd == "digest":
             await self.handle_cmd_digest(chat_id, arg)
         elif canonical_cmd == "logs":
@@ -1019,8 +1019,8 @@ class AgyTelegramBot:
     ) -> None:
         await cmd_handle_board(self, chat_id, arg, edit_message_id=edit_message_id)
 
-    async def handle_cmd_web(self, chat_id: int) -> None:
-        await cmd_handle_web(self, chat_id)
+    async def handle_cmd_web(self, chat_id: int, arg: str = "", edit_message_id: Optional[int] = None) -> None:
+        await cmd_handle_web(self, chat_id, arg, edit_message_id=edit_message_id)
 
     async def handle_cmd_digest(
         self,
