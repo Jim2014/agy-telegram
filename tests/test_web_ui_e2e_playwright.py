@@ -266,6 +266,8 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 # Flow 5: Hamburger menu session controls, Board (2x2 KPIs), Files, Tasks, and Reports
                 await page.click("#btn-menu-toggle")
                 await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
+                await page.click("#tab-settings")
+                await page.locator("#panel-settings.active").wait_for(state="visible", timeout=5000)
                 await page.select_option("#menu-effort-select", "high")
                 await page.select_option("#menu-perm-select", "turbo")
                 await page.wait_for_timeout(150)
@@ -274,6 +276,8 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 assert sess.get_permission_preset("demoapp") == "turbo"
                 e2e_bot.client.send_message.assert_not_called()
 
+                await page.click("#btn-menu-toggle")
+                await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
                 await page.click("#tab-board")
                 await page.locator("#board-projects .card").filter(has_text="demoapp").wait_for(
                     state="visible",
@@ -470,11 +474,11 @@ async def test_playwright_mobile_skills_and_artifacts_panel(
                 await page.click("#btn-menu-toggle")
                 await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
 
-                # Menu keeps a symmetric grid: Chat and Skills full width around a 2x2 block
+                # Menu keeps a symmetric grid: Chat and Usage full width around a 2x3 block
                 tops = await page.evaluate(
                     "Array.from(document.querySelectorAll('#nav-menu .tab-btn')).map(b => Math.round(b.getBoundingClientRect().top))"
                 )
-                assert len(tops) == 6
+                assert len(tops) == 8
 
                 await page.click("#tab-skills")
                 row = page.locator("#artifacts-list .file-row").filter(has_text="implementation_plan.md")
