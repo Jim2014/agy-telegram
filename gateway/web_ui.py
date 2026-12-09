@@ -8,6 +8,7 @@ canonical storage to GatewayCore + ControlPlaneDB + EventBus. Disabled by defaul
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
 import logging
@@ -23,6 +24,7 @@ from urllib.parse import quote
 import aiohttp
 from aiohttp import web
 
+from gateway.commands import _collect_conversation_artifacts, _run_agy_readonly_cmd
 from gateway.dir_tree import get_file_icon
 from gateway.file_renderers import (
     classify_media_kind,
@@ -44,6 +46,8 @@ MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_ATTACHMENTS_PER_PROMPT = 8
 UPLOAD_PREFIX = "web_"
 _UPLOAD_NAME_RE = re.compile(r"^web_(\d{9,12})_([0-9a-f]{6})_(.+)$")
+SKILLS_CACHE_TTL_SECONDS = 300.0
+MAX_ARTIFACTS_LISTED = 200
 
 
 def _chmod_0600(path: Path) -> None:
@@ -86,6 +90,7 @@ class WebUIServer:
         self._runner: Optional[web.AppRunner] = None
         self._site: Optional[web.TCPSite] = None
         self.is_running = False
+        self._skills_cache: Optional[Tuple[float, List[Dict[str, Any]]]] = None
 
     def _load_or_create_token(self) -> str:
         """Load persistent Web UI access token or create a 0600 random token."""
@@ -244,6 +249,10 @@ class WebUIServer:
         app.router.add_get("/api/files/view", self._handle_files_view)
         app.router.add_get("/api/files/raw", self._handle_files_raw)
         app.router.add_get("/api/voice/{message_id}", self._handle_voice_audio)
+        app.router.add_get("/api/skills", self._handle_skills)
+        app.router.add_get("/api/artifacts", self._handle_artifacts_list)
+        app.router.add_get("/api/artifacts/view/{key}", self._handle_artifact_view)
+        app.router.add_get("/api/artifacts/raw/{key}", self._handle_artifact_raw)
         app.router.add_post("/api/settings/telegram-sync", self._handle_set_telegram_sync)
         app.router.add_post("/api/settings/session", self._handle_set_session)
         return app
@@ -1269,3 +1278,169 @@ class WebUIServer:
                 "Cache-Control": "private, max-age=3600",
             },
         )
+
+
+    # ------------------------------------------------------------------
+    # Skills & Artifacts panel
+    # ------------------------------------------------------------------
+
+    async def _handle_skills(self, request: web.Request) -> web.Response:
+        """List Antigravity skills (built-in and plugin) with a short in-memory cache."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+
+        force = request.query.get("refresh", "").strip() in ("1", "true", "yes")
+        now = time.time()
+        cached = self._skills_cache
+        if cached is not None and not force and now - cached[0] < SKILLS_CACHE_TTL_SECONDS:
+            skills = cached[1]
+        else:
+            agy_bin = self.bot.config.get_resolved_agy_bin()
+            data = await _run_agy_readonly_cmd(agy_bin, "/skills")
+            raw_list: List[Any] = []
+            if isinstance(data, dict):
+                raw_list = (((data.get("command") or {}).get("data") or {}).get("skills")) or []
+            if not isinstance(raw_list, list):
+                raw_list = []
+            skills = []
+            for item in raw_list:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or "").strip()
+                if not name:
+                    continue
+                skills.append({
+                    "name": name,
+                    "description": str(item.get("description") or "").strip(),
+                    "plugin": str(item.get("plugin") or "").strip(),
+                })
+            if skills or data is not None:
+                self._skills_cache = (now, skills)
+            elif cached is not None:
+                skills = cached[1]
+
+        return web.json_response({
+            "ok": True,
+            "skills": skills,
+            "count": len(skills),
+            "builtin_count": sum(1 for s in skills if not s["plugin"]),
+            "plugin_count": len({s["plugin"] for s in skills if s["plugin"]}),
+        })
+
+    def _project_artifacts(self, project: str) -> Tuple[str, str, List[Dict[str, Any]]]:
+        """Collect artifacts for a project's active conversation (brain dir + workspace)."""
+        chat_id = self._default_chat_id()
+        session = self.bot.session_manager.get_session(chat_id) if chat_id else None
+        pname = (project or "").strip() or (session.active_project if session else "") or "default"
+
+        proj_info: Dict[str, Any] = {}
+        if session and pname in session.projects:
+            proj_info = session.projects[pname] or {}
+        conv_id = str(proj_info.get("conversation_id") or "")
+        workspace = str(proj_info.get("path") or "")
+        if not workspace and hasattr(self.bot, "control_plane"):
+            cp = self.bot.control_plane.get_project(pname)
+            if cp:
+                workspace = str(cp.get("path") or "")
+        if not workspace:
+            workspace = getattr(self.bot.config, "agy_working_dir", "") or ""
+
+        items = _collect_conversation_artifacts(conv_id or None, workspace or None)
+        out: List[Dict[str, Any]] = []
+        for item in items[:MAX_ARTIFACTS_LISTED]:
+            path = Path(item["path"])
+            key = hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:20]
+            out.append({**item, "path": path, "key": key})
+        return pname, conv_id, out
+
+    def _find_artifact(self, project: str, key: str) -> Optional[Dict[str, Any]]:
+        """Resolve an opaque artifact key ONLY against the current collected list."""
+        if not re.fullmatch(r"[0-9a-f]{20}", key or ""):
+            return None
+        _, _, items = self._project_artifacts(project)
+        for item in items:
+            if item["key"] == key and item["path"].is_file():
+                return item
+        return None
+
+    async def _handle_artifacts_list(self, request: web.Request) -> web.Response:
+        """List conversation artifacts (Antigravity brain dir + workspace runtime/artifacts)."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+
+        pname, conv_id, items = self._project_artifacts(request.query.get("project", ""))
+        proj_q = quote(pname, safe="")
+        artifacts = []
+        for item in items:
+            key = item["key"]
+            artifacts.append({
+                "key": key,
+                "name": item["name"],
+                "size": item["size"],
+                "size_human": format_file_size(item["size"]),
+                "mtime": item["mtime"],
+                "source": item["source"],
+                "icon": get_file_icon(item["name"]),
+                "view_url": f"/api/artifacts/view/{key}?project={proj_q}",
+                "download_url": f"/api/artifacts/raw/{key}?project={proj_q}&download=1",
+            })
+        return web.json_response({
+            "ok": True,
+            "project": pname,
+            "has_conversation": bool(conv_id),
+            "artifacts": artifacts,
+        })
+
+    async def _handle_artifact_view(self, request: web.Request) -> web.Response:
+        """Render an artifact into a mobile HTML view (syntax highlighting / media preview)."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+
+        proj = request.query.get("project", "").strip()
+        item = self._find_artifact(proj, request.match_info.get("key", ""))
+        if item is None:
+            return web.Response(status=404, text="Artifact not found")
+        target: Path = item["path"]
+
+        if target.suffix.lower() in (".html", ".htm"):
+            return web.Response(
+                text=target.read_text(encoding="utf-8", errors="replace"),
+                content_type="text/html",
+                charset="utf-8",
+                headers={"Content-Security-Policy": "sandbox allow-scripts allow-popups"},
+            )
+
+        eff_proj = proj or "artifacts"
+        converted, html_doc, _ = render_file_to_html(target, project_name=eff_proj, rel_path=target.name)
+        if not converted:
+            raw_url = f"/api/artifacts/raw/{item['key']}?project={quote(proj, safe='')}"
+            html_doc = render_media_preview_html(
+                target,
+                rel_path=target.name,
+                project_name=eff_proj,
+                lan_url=raw_url,
+            )
+        return web.Response(text=html_doc, content_type="text/html", charset="utf-8")
+
+    async def _handle_artifact_raw(self, request: web.Request) -> web.StreamResponse:
+        """Serve raw artifact bytes (inline or attachment via ?download=1)."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+
+        item = self._find_artifact(request.query.get("project", "").strip(), request.match_info.get("key", ""))
+        if item is None:
+            return web.Response(status=404, text="Artifact not found")
+        target: Path = item["path"]
+
+        headers: Dict[str, str] = {
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
+        }
+        if request.query.get("download", "").strip() in ("1", "true", "yes"):
+            safe_name = target.name.replace('"', "")
+            headers["Content-Disposition"] = f'attachment; filename="{safe_name}"'
+        return web.FileResponse(target, headers=headers)

@@ -408,3 +408,107 @@ async def test_playwright_mobile_composer_upload_stages_chip_and_sends_attachmen
                 await browser.close()
     finally:
         await e2e_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_playwright_mobile_skills_and_artifacts_panel(
+    e2e_bot: AgyTelegramBot,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    playwright = pytest.importorskip("playwright.async_api")
+
+    proj_dir = tmp_path / "demoapp"
+    proj_dir.mkdir()
+    e2e_bot.session_manager.create_project(100, "demoapp", str(proj_dir))
+    e2e_bot.control_plane.register_project("demoapp", str(proj_dir), chat_id=100)
+
+    store = tmp_path / "artifact_store"
+    store.mkdir()
+    plan_md = store / "implementation_plan.md"
+    plan_md.write_text("# Implementation Plan\n\n- first step\n", encoding="utf-8")
+
+    def fake_collect(conversation_id, workspace_path):
+        return [
+            {"name": plan_md.name, "path": plan_md, "size": plan_md.stat().st_size, "mtime": 1700000000.0, "source": "brain"},
+        ]
+
+    async def fake_readonly(agy_bin, slash_cmd):
+        return {
+            "command": {
+                "data": {
+                    "skills": [
+                        {"name": "run-workflow", "description": "Write and run a dynamic workflow script " + "x" * 120},
+                        {"name": "firebase:auth", "description": "Guide for Firebase Authentication", "plugin": "firebase"},
+                        {"name": "firebase:firestore", "description": "Firestore databases", "plugin": "firebase"},
+                    ]
+                }
+            }
+        }
+
+    monkeypatch.setattr("gateway.web_ui._collect_conversation_artifacts", fake_collect)
+    monkeypatch.setattr("gateway.web_ui._run_agy_readonly_cmd", fake_readonly)
+
+    port = await e2e_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with playwright.async_playwright() as pw:
+            browser = await _launch_headless_browser(pw)
+            context = await browser.new_context(
+                viewport={"width": 390, "height": 844},
+                device_scale_factor=2,
+                is_mobile=True,
+                has_touch=True,
+            )
+            page = await context.new_page()
+            page_errors = []
+            console_errors = []
+            page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+            page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+            try:
+                await page.goto(f"{base_url}/?token=e2e-test-token#/chat/demoapp", wait_until="networkidle")
+                await page.click("#btn-menu-toggle")
+                await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
+
+                # Menu keeps a symmetric grid: Chat and Skills full width around a 2x2 block
+                tops = await page.evaluate(
+                    "Array.from(document.querySelectorAll('#nav-menu .tab-btn')).map(b => Math.round(b.getBoundingClientRect().top))"
+                )
+                assert len(tops) == 6
+
+                await page.click("#tab-skills")
+                row = page.locator("#artifacts-list .file-row").filter(has_text="implementation_plan.md")
+                await row.wait_for(state="visible", timeout=5000)
+                assert await row.locator(".src-badge").inner_text() == "brain"
+
+                skill_group = page.locator("#skills-list details.skill-group").filter(has_text="firebase")
+                await skill_group.wait_for(state="visible", timeout=5000)
+                assert "3 of 3 skills shown" in await page.locator("#skills-summary").inner_text()
+
+                # Filtering narrows the list and auto-expands matching groups
+                await page.fill("#skills-filter", "firestore")
+                await page.wait_for_function(
+                    "document.querySelectorAll('#skills-list .skill-item').length === 1",
+                    timeout=5000,
+                )
+                assert "1 of 3 skills shown" in await page.locator("#skills-summary").inner_text()
+                await page.fill("#skills-filter", "")
+
+                # No horizontal overflow even with a very long description
+                assert await page.evaluate("document.documentElement.scrollWidth > window.innerWidth + 2") is False
+
+                # Viewing the artifact opens the rendered document in a new tab
+                async with context.expect_page() as new_page_info:
+                    await row.locator("a.btn.primary").click()
+                viewer = await new_page_info.value
+                await viewer.wait_for_load_state("domcontentloaded")
+                assert "first step" in await viewer.content()
+                await viewer.close()
+
+                assert page_errors == []
+                assert console_errors == []
+            finally:
+                await context.close()
+                await browser.close()
+    finally:
+        await e2e_bot.web_ui.stop()

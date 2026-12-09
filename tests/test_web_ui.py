@@ -772,3 +772,131 @@ async def test_web_ui_chat_file_upload_attachment_prompt_and_security(
                 assert resp.status == 400
     finally:
         await web_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_web_ui_skills_and_artifacts_panel_endpoints(
+    web_bot: AgyTelegramBot,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    proj_dir = tmp_path / "demoapp"
+    proj_dir.mkdir()
+    web_bot.session_manager.create_project(100, "demoapp", str(proj_dir))
+
+    # Artifacts live outside the project workspace (like the Antigravity brain directory)
+    brain_like = tmp_path / "brain_store"
+    brain_like.mkdir()
+    plan_md = brain_like / "plan.md"
+    plan_md.write_text("# Plan\n\n- step one\n", encoding="utf-8")
+    report_html = brain_like / "report.html"
+    report_html.write_text("<!DOCTYPE html><html><body><h1>Report</h1></body></html>", encoding="utf-8")
+    secret = tmp_path / "secret.txt"
+    secret.write_text("do not leak", encoding="utf-8")
+
+    collect_calls = []
+
+    def fake_collect(conversation_id, workspace_path):
+        collect_calls.append((conversation_id, workspace_path))
+        return [
+            {"name": "plan.md", "path": plan_md, "size": plan_md.stat().st_size, "mtime": 2000.0, "source": "brain"},
+            {"name": "report.html", "path": report_html, "size": report_html.stat().st_size, "mtime": 1000.0, "source": "workspace"},
+        ]
+
+    monkeypatch.setattr("gateway.web_ui._collect_conversation_artifacts", fake_collect)
+
+    skill_calls = []
+
+    async def fake_readonly(agy_bin, slash_cmd):
+        skill_calls.append(slash_cmd)
+        return {
+            "command": {
+                "data": {
+                    "skills": [
+                        {"name": "review", "description": "Review code"},
+                        {"name": "firebase:auth", "description": "Auth help", "plugin": "firebase"},
+                        {"name": "firebase:hosting", "description": "Hosting help", "plugin": "firebase"},
+                        {"description": "nameless entries are dropped"},
+                    ]
+                }
+            }
+        }
+
+    monkeypatch.setattr("gateway.web_ui._run_agy_readonly_cmd", fake_readonly)
+
+    port = await web_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+
+        async with aiohttp.ClientSession() as anon:
+            for path in ("/api/skills", "/api/artifacts", "/api/artifacts/view/" + "a" * 20, "/api/artifacts/raw/" + "a" * 20):
+                async with anon.get(f"{base_url}{path}") as resp:
+                    assert resp.status == 401
+
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            async with client.post(f"{base_url}/api/auth", json={"token": "test-secret-token"}) as resp:
+                assert resp.status == 200
+
+            # 1. Skills: grouped counts, nameless entries dropped, cached until refresh=1
+            async with client.get(f"{base_url}/api/skills") as resp:
+                assert resp.status == 200
+                sk = await resp.json()
+            assert sk["count"] == 3
+            assert sk["builtin_count"] == 1
+            assert sk["plugin_count"] == 1
+            assert {s["name"] for s in sk["skills"]} == {"review", "firebase:auth", "firebase:hosting"}
+            async with client.get(f"{base_url}/api/skills") as resp:
+                assert resp.status == 200
+            assert skill_calls == ["/skills"]
+            async with client.get(f"{base_url}/api/skills?refresh=1") as resp:
+                assert resp.status == 200
+            assert skill_calls == ["/skills", "/skills"]
+
+            # 2. Artifact list exposes opaque keys and never leaks absolute paths
+            async with client.get(f"{base_url}/api/artifacts?project=demoapp") as resp:
+                assert resp.status == 200
+                raw_text = await resp.text()
+            assert str(tmp_path) not in raw_text
+            listing = json.loads(raw_text)
+            assert listing["project"] == "demoapp"
+            assert [a["name"] for a in listing["artifacts"]] == ["plan.md", "report.html"]
+            plan, report = listing["artifacts"]
+            assert plan["source"] == "brain" and report["source"] == "workspace"
+            assert len(plan["key"]) == 20
+            assert collect_calls[-1][1] == str(proj_dir)
+
+            # 3. Markdown artifact renders to HTML; HTML artifact is served sandboxed
+            async with client.get(f"{base_url}{plan['view_url']}") as resp:
+                assert resp.status == 200
+                assert "text/html" in resp.headers.get("Content-Type", "")
+                assert "step one" in await resp.text()
+            async with client.get(f"{base_url}{report['view_url']}") as resp:
+                assert resp.status == 200
+                assert "sandbox" in resp.headers.get("Content-Security-Policy", "")
+                assert "<h1>Report</h1>" in await resp.text()
+
+            # 4. Raw download is an attachment with the original bytes
+            async with client.get(f"{base_url}{plan['download_url']}") as resp:
+                assert resp.status == 200
+                assert "attachment" in resp.headers.get("Content-Disposition", "")
+                assert (await resp.read()) == plan_md.read_bytes()
+
+            # 5. Unknown, malformed, and traversal keys never reach the filesystem
+            for bad in ("0" * 20, "short", "..%2F..%2Fsecret.txt", "A" * 20, "z" * 20):
+                for kind in ("view", "raw"):
+                    async with client.get(f"{base_url}/api/artifacts/{kind}/{bad}?project=demoapp") as resp:
+                        assert resp.status == 404
+
+            # 6. Skills command failure with no cache yields an empty (not erroring) list
+            web_bot.web_ui._skills_cache = None
+
+            async def failing_readonly(agy_bin, slash_cmd):
+                return None
+
+            monkeypatch.setattr("gateway.web_ui._run_agy_readonly_cmd", failing_readonly)
+            async with client.get(f"{base_url}/api/skills?refresh=1") as resp:
+                assert resp.status == 200
+                empty = await resp.json()
+            assert empty["skills"] == [] and empty["count"] == 0
+    finally:
+        await web_bot.web_ui.stop()

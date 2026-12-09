@@ -629,6 +629,35 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       cursor: pointer;
       padding: 0 3px;
     }}
+    .src-badge {{
+      display: inline-block;
+      flex-shrink: 0;
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--muted);
+      background: var(--surface-2);
+    }}
+    .skill-item {{
+      padding: 7px 0;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }}
+    .skill-item:first-child {{ border-top: 0; }}
+    .skill-item .skill-desc {{
+      color: var(--muted);
+      font-size: 12px;
+      margin-top: 2px;
+    }}
+    .skill-group > summary {{
+      cursor: pointer;
+      user-select: none;
+      font-weight: 700;
+      font-size: 13px;
+    }}
     .msg-attachments {{
       display: flex;
       flex-wrap: wrap;
@@ -747,6 +776,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         <button type="button" class="menu-item tab-btn" role="tab" id="tab-files" aria-selected="false" data-tab="files">📁 Files</button>
         <button type="button" class="menu-item tab-btn" role="tab" id="tab-schedules" aria-selected="false" data-tab="schedules">⏰ Tasks</button>
         <button type="button" class="menu-item tab-btn" role="tab" id="tab-reports" aria-selected="false" data-tab="reports">📄 Reports</button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-skills" aria-selected="false" data-tab="skills" style="grid-column: 1 / -1;">🧩 Skills</button>
       </div>
       <div class="menu-controls-grid">
         <div class="menu-ctrl">
@@ -902,6 +932,23 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       </div>
       <div id="files-breadcrumb" class="card mono" style="padding:7px 10px;font-size:12px;">/</div>
       <div id="files-list"></div>
+    </section>
+
+    <!-- SKILLS & ARTIFACTS PANEL -->
+    <section id="panel-skills" class="panel" role="tabpanel">
+      <div class="section-head">
+        <h2>📦 Conversation Artifacts</h2>
+        <button type="button" class="btn compact" id="btn-artifacts-refresh">🔄</button>
+      </div>
+      <div id="artifacts-list"></div>
+
+      <div class="section-head">
+        <h2>🧩 Available Skills</h2>
+        <button type="button" class="btn compact" id="btn-skills-refresh">🔄</button>
+      </div>
+      <input id="skills-filter" type="search" placeholder="Filter skills..." aria-label="Filter skills" />
+      <div id="skills-summary" class="meta muted" style="margin:6px 0;"></div>
+      <div id="skills-list"></div>
     </section>
   </main>
 
@@ -1228,7 +1275,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }}
 
     function selectTab(tab, projOverride = "") {{
-      const valid = ["board", "chat", "files", "schedules", "reports"];
+      const valid = ["board", "chat", "files", "schedules", "reports", "skills"];
       if (!valid.includes(tab)) tab = "chat";
       state.activeTab = tab;
       document.body.classList.toggle("tab-chat", tab === "chat");
@@ -1251,6 +1298,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         loadFiles(state.filesPath || "");
       }} else if (tab === "reports") {{
         loadReportsAndLogs();
+      }} else if (tab === "skills") {{
+        loadArtifacts();
+        loadSkills();
       }}
     }}
 
@@ -1978,6 +2028,75 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
     }};
 
+    function fmtMtime(ts) {{
+      if (!ts) return "";
+      const d = new Date(ts * 1000);
+      return d.toLocaleString([], {{ month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }});
+    }}
+
+    window.loadArtifacts = async function() {{
+      const host = document.getElementById("artifacts-list");
+      const proj = document.getElementById("chat-project-select").value || state.activeProject || "";
+      try {{
+        const res = await apiFetch(`/api/artifacts?project=${{encodeURIComponent(proj)}}`);
+        const items = res.artifacts || [];
+        host.innerHTML = items.length ? items.map((a) => `
+          <div class="file-row">
+            <a class="file-main" href="${{esc(a.view_url)}}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:inherit;">
+              <span>${{esc(a.icon)}}</span>
+              <span class="file-name">${{esc(a.name)}}</span>
+              <span class="src-badge">${{esc(a.source)}}</span>
+            </a>
+            <span class="muted" style="font-size:11px;flex-shrink:0;">${{esc(a.size_human)}}</span>
+            <div style="display:flex;gap:4px;">
+              <a class="btn compact primary" href="${{esc(a.view_url)}}" target="_blank" rel="noopener noreferrer" title="View">👁️</a>
+              <a class="btn compact" href="${{esc(a.download_url)}}" download title="Download">⬇️</a>
+            </div>
+          </div>`).join("")
+          : `<div class="card muted">${{res.has_conversation ? "No artifacts yet for this conversation." : "No active conversation yet. Send a message first, or add files to runtime/artifacts/ in the project."}}</div>`;
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }}
+    }};
+
+    function renderSkills() {{
+      const q = (document.getElementById("skills-filter").value || "").trim().toLowerCase();
+      const all = state.skills || [];
+      const match = (s) => !q || (s.name + " " + s.description + " " + s.plugin).toLowerCase().includes(q);
+      const shown = all.filter(match);
+      const row = (s) => `<div class="skill-item"><b>${{esc(s.name)}}</b><div class="skill-desc">${{esc(s.description)}}</div></div>`;
+      const builtin = shown.filter((s) => !s.plugin);
+      const plugins = {{}};
+      shown.filter((s) => s.plugin).forEach((s) => {{ (plugins[s.plugin] = plugins[s.plugin] || []).push(s); }});
+
+      let html = "";
+      if (builtin.length) {{
+        html += `<details class="card skill-group" ${{q ? "open" : ""}}><summary>Built-in (${{builtin.length}})</summary>${{builtin.map(row).join("")}}</details>`;
+      }}
+      Object.keys(plugins).sort().forEach((name) => {{
+        html += `<details class="card skill-group" ${{q ? "open" : ""}}><summary>🔌 ${{esc(name)}} (${{plugins[name].length}})</summary>${{plugins[name].map(row).join("")}}</details>`;
+      }});
+      document.getElementById("skills-list").innerHTML = html || '<div class="card muted">No matching skills.</div>';
+      document.getElementById("skills-summary").textContent = all.length
+        ? `${{shown.length}} of ${{all.length}} skills shown`
+        : "";
+    }}
+
+    window.loadSkills = async function(force = false) {{
+      try {{
+        const res = await apiFetch("/api/skills" + (force ? "?refresh=1" : ""));
+        state.skills = res.skills || [];
+        if (!state.skills.length) {{
+          document.getElementById("skills-list").innerHTML = '<div class="card muted">No custom skills discovered. Standard tools remain active.</div>';
+          document.getElementById("skills-summary").textContent = "";
+          return;
+        }}
+        renderSkills();
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }}
+    }};
+
     let modelsLoaded = false;
     async function loadModelsList(force = false) {{
       if (modelsLoaded && !force) return;
@@ -2040,7 +2159,11 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       if (state.activeTab === "chat") loadChatHistory();
       if (state.activeTab === "files") loadFiles(state.filesPath || "");
       if (state.activeTab === "reports") loadReportsAndLogs();
+      if (state.activeTab === "skills") {{ loadArtifacts(); loadSkills(true); }}
     }});
+    document.getElementById("btn-artifacts-refresh").addEventListener("click", () => loadArtifacts());
+    document.getElementById("btn-skills-refresh").addEventListener("click", () => loadSkills(true));
+    document.getElementById("skills-filter").addEventListener("input", renderSkills);
     document.getElementById("btn-board-refresh").addEventListener("click", refreshState);
     document.getElementById("btn-refresh-digest").addEventListener("click", refreshState);
     document.getElementById("btn-reports-refresh").addEventListener("click", loadReportsAndLogs);
@@ -2058,6 +2181,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         setHashRoute("chat", val);
       }} else if (state.activeTab === "files") {{
         loadFiles("");
+      }} else if (state.activeTab === "skills") {{
+        loadArtifacts();
       }} else {{
         refreshState();
       }}
