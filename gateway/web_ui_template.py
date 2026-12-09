@@ -2289,7 +2289,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             return `<div class="quota-row">
               <div class="quota-head"><span>${{esc(quotaLabel(b.name))}}</span><span class="quota-pct"><b>${{left}}% left</b> · ${{b.used_pct}}% used</span></div>
               <div class="quota-bar"><div class="quota-fill ${{cls}}" style="width:${{left}}%"></div></div>
-              ${{b.reset && !compact ? `<div class="quota-foot">Resets ${{esc(b.reset)}}</div>` : ""}}
+              ${{b.reset ? `<div class="quota-foot">Resets ${{esc(b.reset)}}</div>` : ""}}
             </div>`;
           }}).join("")}}
         </div>`).join("");
