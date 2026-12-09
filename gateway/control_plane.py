@@ -942,7 +942,8 @@ def install_project_bus_rule(
         f"- **Phone-Reachable Service Links:** When starting a local web server or returning a clickable URL for the user's phone, "
         f"bind the server to `0.0.0.0:<port>` (never `127.0.0.1` only), run `{cli_command} host --json` "
         f"(or read `AGY_PUBLIC_HOST` / `AGY_HOST_MODE` if `{cli_command}` is unavailable) to get the gateway's active `lan` or `tailscale` IP, "
-        f"and return `http://<host>:<port>` instead of `localhost` or `127.0.0.1`.\n"
+        f"and format the result as a **clickable Markdown link** such as `[Open Service](http://<host>:<port>)` or a bare `http://<host>:<port>` URL — "
+        f"**never** wrap the final URL in backticks or a code block, and never return `localhost` or `127.0.0.1`.\n"
         f"- **Always Query Live Usage:** Before calling `{cli_command}` or whenever a command fails, "
         f"run `{cli_command} --help` and `{cli_command} <subcommand> --help` to inspect the latest arguments and options.\n"
     )

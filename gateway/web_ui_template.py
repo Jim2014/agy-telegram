@@ -1492,15 +1492,25 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         return "\\x00IC_" + idx + "\\x00";
       }});
       s = esc(s);
+      const mdLinks = [];
       s = s.replace(/\\[([^\\]]+)\\]\\(([^)\\s]+)\\)/g, (_, label, url) => {{
+        const idx = mdLinks.length;
         if (/^https?:\\/\\//i.test(url)) {{
-          return `<a class="md-link" href="${{url}}" target="_blank" rel="noopener noreferrer">${{label}}</a>`;
+          mdLinks.push(`<a class="md-link" href="${{url}}" target="_blank" rel="noopener noreferrer">${{label}}</a>`);
+          return "\\x00ML_" + idx + "\\x00";
         }}
         if (/^file:\\/\\//i.test(url)) {{
-          return `<button type="button" class="file-chip" data-file-url="${{url}}" onclick="openChatFileChip(this)">📄 ${{label}}</button>`;
+          mdLinks.push(`<button type="button" class="file-chip" data-file-url="${{url}}" onclick="openChatFileChip(this)">📄 ${{label}}</button>`);
+          return "\\x00ML_" + idx + "\\x00";
         }}
         return label;
       }});
+      s = s.replace(/(https?:\\/\\/[^\\s<>"'\\x00)]+)/gi, (rawUrl) => {{
+        const cleanUrl = rawUrl.replace(/[.,;:!?]+$/, "");
+        const trailing = rawUrl.slice(cleanUrl.length);
+        return `<a class="md-link" href="${{cleanUrl}}" target="_blank" rel="noopener noreferrer">${{cleanUrl}}</a>${{trailing}}`;
+      }});
+      s = s.replace(/\\x00ML_(\\d+)\\x00/g, (_, i) => mdLinks[Number(i)] || "");
       s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
       s = s.replace(/\\*\\*([^*]+)\\*\\*/g, "<strong>$1</strong>");
       s = s.replace(/__([^_]+)__/g, "<strong>$1</strong>");
