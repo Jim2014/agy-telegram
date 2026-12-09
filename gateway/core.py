@@ -111,6 +111,119 @@ class GatewayCore:
         self._on_restart_requested = on_restart_requested
         self.active_prompt_count: int = 0
         self._active_turn_tasks: Dict[int, asyncio.Task] = {}
+        self._live_turns: Dict[str, Dict[str, Any]] = {}
+        self._closed_turn_ids: List[str] = []
+        self._seen_live_event_ids: List[str] = []
+        self.event_bus.add_listener(self._on_live_turn_event)
+
+    async def _on_live_turn_event(self, event: Dict[str, Any]) -> None:
+        """Keep server-side live_turn snapshots updated from EventBus events."""
+        self._update_live_turn_from_event(event)
+
+    def _update_live_turn_from_event(self, event: Dict[str, Any]) -> None:
+        """Update or clear in-flight turn snapshot for a project from an EventBus envelope."""
+        ev_id = str(event.get("event_id") or "")
+        if ev_id:
+            if ev_id in self._seen_live_event_ids:
+                return
+            self._seen_live_event_ids.append(ev_id)
+            if len(self._seen_live_event_ids) > 256:
+                del self._seen_live_event_ids[:-128]
+
+        ev_type = str(event.get("type") or "")
+        proj = str(event.get("project") or "default").strip() or "default"
+        turn_id = str(event.get("turn_id") or "")
+        if turn_id and turn_id in self._closed_turn_ids and ev_type not in ("turn.done", "turn.error", "turn.cancelled"):
+            return
+
+        payload = event.get("payload") or {}
+        now = float(event.get("timestamp") or time.time())
+
+        if ev_type == "turn.start":
+            self._live_turns[proj] = {
+                "turn_id": turn_id,
+                "project": proj,
+                "source": str(event.get("source") or "web"),
+                "phase": "🧠 Thinking...",
+                "started_at": now,
+                "tool_map": {},
+                "tool_seq": 0,
+                "tools": [],
+                "text": "",
+            }
+        elif ev_type == "turn.tool":
+            entry = self._live_turns.setdefault(
+                proj,
+                {
+                    "turn_id": turn_id,
+                    "project": proj,
+                    "source": str(event.get("source") or "web"),
+                    "phase": "⚙️ Running tools...",
+                    "started_at": now,
+                    "tool_map": {},
+                    "tool_seq": 0,
+                    "tools": [],
+                    "text": "",
+                },
+            )
+            entry["phase"] = "⚙️ Running tools..."
+            step_idx = payload.get("step_index")
+            if step_idx is not None:
+                step_key = str(step_idx)
+            else:
+                entry["tool_seq"] = int(entry.get("tool_seq") or 0) + 1
+                step_key = f"s_{entry['tool_seq']}"
+            summary = str(payload.get("summary") or payload.get("tool_name") or "tool")
+            tool_map = entry["tool_map"]
+            tool_map[step_key] = summary
+            entry["tools"] = list(tool_map.values())[-30:]
+        elif ev_type == "turn.delta":
+            entry = self._live_turns.setdefault(
+                proj,
+                {
+                    "turn_id": turn_id,
+                    "project": proj,
+                    "source": str(event.get("source") or "web"),
+                    "phase": "✍️ Streaming...",
+                    "started_at": now,
+                    "tool_map": {},
+                    "tool_seq": 0,
+                    "tools": [],
+                    "text": "",
+                },
+            )
+            entry["phase"] = "✍️ Streaming..."
+            entry["text"] = (str(entry.get("text") or "") + str(payload.get("text") or ""))[-8000:]
+        elif ev_type in ("turn.done", "turn.error", "turn.cancelled"):
+            if turn_id and turn_id not in self._closed_turn_ids:
+                self._closed_turn_ids.append(turn_id)
+                if len(self._closed_turn_ids) > 256:
+                    del self._closed_turn_ids[:-128]
+            self._live_turns.pop(proj, None)
+
+    def get_live_turn(self, project: str = "") -> Optional[Dict[str, Any]]:
+        """Return JSON-serializable live snapshot of an in-flight turn for project."""
+        proj_clean = (project or "").strip()
+        entry = None
+        if proj_clean:
+            entry = self._live_turns.get(proj_clean)
+        elif len(self._live_turns) == 1:
+            entry = next(iter(self._live_turns.values()))
+        if not entry:
+            return None
+        started = float(entry.get("started_at") or time.time())
+        tools_all = list(entry.get("tools") or [])
+        return {
+            "turn_id": entry.get("turn_id") or "",
+            "project": entry.get("project") or proj_clean,
+            "source": entry.get("source") or "web",
+            "phase": entry.get("phase") or "🧠 Thinking...",
+            "started_at": started,
+            "elapsed_seconds": round(max(0.0, time.time() - started), 1),
+            "tool_count": len(tools_all),
+            "tools": tools_all[-20:],
+            "text": entry.get("text") or "",
+        }
 
     def get_telegram_sync_mode(self) -> str:
         """Return effective Web-to-Telegram sync mode (runtime SQLite setting overrides config)."""
@@ -543,7 +656,7 @@ class GatewayCore:
             conversation_id=session.conversation_id or "",
             turn_id=turn_trace_id,
         )
-        self.event_bus.publish(
+        ev_start = self.event_bus.publish(
             event_type="turn.start",
             project=target_proj,
             chat_id=chat_id,
@@ -551,6 +664,7 @@ class GatewayCore:
             source=source,
             payload={"model": effective_model or "default", "effort": effective_effort or ""},
         )
+        self._update_live_turn_from_event(ev_start)
         yield {"type": "start", "project": target_proj, "model": effective_model or "default"}
 
         bridge = self.get_or_create_bridge(chat_id, effective_dir, followup_prompt)
@@ -602,7 +716,7 @@ class GatewayCore:
                         "duration_seconds": event.duration_seconds,
                         "summary": plain_sum,
                     }
-                    self.event_bus.publish(
+                    ev_tool = self.event_bus.publish(
                         event_type="turn.tool",
                         project=target_proj,
                         chat_id=chat_id,
@@ -610,6 +724,7 @@ class GatewayCore:
                         source=source,
                         payload=tool_payload,
                     )
+                    self._update_live_turn_from_event(ev_tool)
                     yield {"type": "tool", **tool_payload}
 
                 elif event.type in ("checkpoint", "step_update"):
@@ -617,7 +732,7 @@ class GatewayCore:
 
                 elif event.type == "text_delta":
                     final_text += event.text_delta
-                    self.event_bus.publish(
+                    ev_delta = self.event_bus.publish(
                         event_type="turn.delta",
                         project=target_proj,
                         chat_id=chat_id,
@@ -625,6 +740,7 @@ class GatewayCore:
                         source=source,
                         payload={"text": event.text_delta},
                     )
+                    self._update_live_turn_from_event(ev_delta)
                     yield {"type": "text_delta", "text": event.text_delta}
 
                 elif event.type == "result":
@@ -718,6 +834,11 @@ class GatewayCore:
             )
             yield {"type": "error", "error": turn_error}
         finally:
+            if turn_trace_id not in self._closed_turn_ids:
+                self._closed_turn_ids.append(turn_trace_id)
+                if len(self._closed_turn_ids) > 256:
+                    del self._closed_turn_ids[:-128]
+            self._live_turns.pop(target_proj, None)
             self.session_manager.set_busy(chat_id, False)
             self.active_prompt_count = max(0, self.active_prompt_count - 1)
             self.clear_turn_lock_if_idle()

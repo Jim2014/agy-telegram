@@ -98,13 +98,14 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
 
     async def controlled_stream(self, prompt, **kwargs):
         yield AgyEvent(type="init", conversation_id="conv-pw-e2e-1")
-        yield AgyEvent(
-            type="tool",
-            step_index=1,
-            tool_name="view_file",
-            tool_state="ACTIVE",
-            tool_info={"AbsolutePath": "/tmp/a.py"},
-        )
+        for idx in range(1, 11):
+            yield AgyEvent(
+                type="tool",
+                step_index=idx,
+                tool_name="view_file",
+                tool_state="DONE",
+                tool_info={"AbsolutePath": f"/tmp/file_{idx}.py"},
+            )
         tool_visible.set()
         await release_reply.wait()
         yield AgyEvent(type="text_delta", text_delta=rich_md)
@@ -190,10 +191,25 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                     has_text="Private mobile prompt XYZ"
                 ).wait_for(state="visible", timeout=5000)
                 await asyncio.wait_for(tool_visible.wait(), timeout=5000)
-                await page.locator("#chat-messages .tool-log").wait_for(state="visible", timeout=5000)
+                tool_log = page.locator("#chat-messages .tool-log")
+                await tool_log.wait_for(state="visible", timeout=5000)
+                tool_box = await tool_log.bounding_box()
+                assert tool_box is not None and tool_box["height"] <= 125
                 assert release_reply.is_set() is False
 
+                # Mid-turn page reload must still preserve #active-turn-bubble (zero dead gap!)
+                await page.reload(wait_until="networkidle")
+                active_bubble = page.locator("#active-turn-bubble")
+                await active_bubble.wait_for(state="visible", timeout=5000)
+                active_log = active_bubble.locator(".tool-log")
+                await active_log.wait_for(state="visible", timeout=5000)
+                active_log_box = await active_log.bounding_box()
+                assert active_log_box is not None and active_log_box["height"] <= 125
+                assert "Tools (10)" in (await active_bubble.locator(".tool-panel-head").inner_text())
+
+                # Releasing the server turn auto-transitions via /api/events into finished reply
                 release_reply.set()
+                await active_bubble.wait_for(state="detached", timeout=5000)
                 assistant_msg = page.locator("#chat-messages .msg.assistant").filter(
                     has_text="Confidential E2E Answer 42"
                 )
@@ -204,7 +220,7 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 )
                 await asyncio.sleep(0.05)
 
-                # Rich Markdown DOM & zero raw syntax check
+                # Rich Markdown DOM, collapsed completed tools, & zero raw syntax check
                 rendered_text = await assistant_msg.inner_text()
                 assert "###" not in rendered_text
                 assert "file:///tmp/demo.py" not in rendered_text
@@ -213,6 +229,8 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 assert await assistant_msg.locator("pre code").filter(has_text="print(42)").count() == 1
                 assert await assistant_msg.locator(".file-chip").filter(has_text="demo.py").count() == 1
                 assert await assistant_msg.locator(".action-chip").filter(has_text="Run Smoke Check").count() == 1
+                details_open = await assistant_msg.locator("details.tool-details").evaluate("el => el.open")
+                assert details_open is False
 
                 # With TG: Off selected in single header, Telegram stays completely quiet
                 e2e_bot.client.send_message.assert_not_called()

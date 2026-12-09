@@ -490,12 +490,41 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       font-weight: 600;
       cursor: pointer;
     }}
+    .tool-panel {{
+      margin: 4px 0 6px;
+    }}
+    .tool-panel-head {{
+      font-size: 11px;
+      color: var(--muted);
+      font-weight: 600;
+      margin-bottom: 3px;
+    }}
     .tool-log {{
       font-size: 12px;
+      line-height: 1.35;
       color: var(--muted);
       border-left: 2px solid var(--accent);
       padding-left: 8px;
       margin: 4px 0 6px;
+      max-height: 102px;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+    }}
+    .tool-log div {{
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }}
+    .tool-details {{
+      margin: 4px 0 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }}
+    .tool-details summary {{
+      cursor: pointer;
+      user-select: none;
+      font-weight: 600;
+      padding: 2px 0;
     }}
     .chat-composer {{
       flex-shrink: 0;
@@ -1198,17 +1227,111 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }} catch (err) {{ toast(err.message); }}
     }};
 
+    let activeTurnTimer = null;
+    let activeTurnData = null;
+
+    function clearActiveTurnUi() {{
+      if (activeTurnTimer) {{
+        clearInterval(activeTurnTimer);
+        activeTurnTimer = null;
+      }}
+      activeTurnData = null;
+      const el = document.getElementById("active-turn-bubble");
+      if (el) el.remove();
+      if (!state.isStreaming) {{
+        document.getElementById("btn-chat-steer").style.display = "none";
+        document.getElementById("btn-chat-stop").style.display = "none";
+      }}
+    }}
+
+    function renderOrUpdateActiveTurn(turnData) {{
+      if (!turnData || state.isStreaming) return;
+      const box = document.getElementById("chat-messages");
+      if (!box) return;
+      const emptyCard = box.querySelector(".card.muted");
+      if (emptyCard) emptyCard.remove();
+
+      const started = Number(turnData.started_at || (Date.now() / 1000));
+      const toolsArr = Array.isArray(turnData.tools) ? turnData.tools : [];
+      const toolCount = Number(turnData.tool_count ?? toolsArr.length);
+      activeTurnData = {{
+        turn_id: turnData.turn_id || "",
+        project: turnData.project || state.activeProject || "",
+        source: turnData.source || "web",
+        phase: turnData.phase || "🧠 Thinking...",
+        started_at: started,
+        toolMap: turnData.toolMap || {{}},
+        toolSeq: Number(turnData.toolSeq || 0),
+        tool_count: toolCount,
+        tools: toolsArr,
+        text: turnData.text || "",
+      }};
+
+      let bubble = document.getElementById("active-turn-bubble");
+      if (!bubble) {{
+        bubble = document.createElement("div");
+        bubble.id = "active-turn-bubble";
+        bubble.className = "msg assistant";
+        bubble.innerHTML = `
+          <div class="msg-head">
+            <span>🤖 agy (working)</span>
+            <span class="live-stat"></span>
+          </div>
+          <div class="tool-panel" style="display:none;">
+            <div class="tool-panel-head">⚙️ Tools (0)</div>
+            <div class="tool-log"></div>
+          </div>
+          <div class="msg-body"></div>
+        `;
+        box.appendChild(bubble);
+      }}
+
+      const statEl = bubble.querySelector(".live-stat");
+      const updateClock = () => {{
+        if (!activeTurnData) return;
+        const sec = Math.max(0, (Date.now() / 1000) - Number(activeTurnData.started_at || (Date.now() / 1000)));
+        statEl.textContent = `${{activeTurnData.phase || "🧠 Thinking..."}} (${{sec.toFixed(1)}}s)`;
+      }};
+      updateClock();
+      if (!activeTurnTimer) {{
+        activeTurnTimer = setInterval(updateClock, 250);
+      }}
+
+      const panelEl = bubble.querySelector(".tool-panel");
+      const headEl = bubble.querySelector(".tool-panel-head");
+      const logEl = bubble.querySelector(".tool-log");
+      if (activeTurnData.tools.length) {{
+        panelEl.style.display = "block";
+        headEl.textContent = `⚙️ Tools (${{activeTurnData.tool_count || activeTurnData.tools.length}})`;
+        logEl.innerHTML = activeTurnData.tools.map((t) => `<div>${{esc(t)}}</div>`).join("");
+        logEl.scrollTop = logEl.scrollHeight;
+      }} else {{
+        panelEl.style.display = "none";
+      }}
+
+      const bodyEl = bubble.querySelector(".msg-body");
+      const cleaned = stripStreamingProtocolTags(activeTurnData.text);
+      bodyEl.innerHTML = cleaned
+        ? renderMarkdown(cleaned)
+        : '<span class="muted">Working on server — reply will appear here automatically...</span>';
+
+      document.getElementById("btn-chat-steer").style.display = "inline-flex";
+      document.getElementById("btn-chat-stop").style.display = "inline-flex";
+      box.scrollTop = box.scrollHeight;
+    }}
+
     async function loadChatHistory() {{
       const proj = document.getElementById("chat-project-select").value || state.activeProject || "default";
       try {{
         const res = await apiFetch(`/api/chat/history?project=${{encodeURIComponent(proj)}}`);
         const conv = res.conversation_id ? res.conversation_id.slice(0, 8) + "..." : "(new)";
         document.getElementById("chat-session-meta").textContent = `${{proj}} · conv=${{conv}} · model=${{res.model || "default"}}`;
+        clearActiveTurnUi();
         const box = document.getElementById("chat-messages");
         const msgs = res.messages || [];
         box.innerHTML = msgs.length ? msgs.map((m) => {{
           const toolsHtml = Array.isArray(m.tools) && m.tools.length
-            ? `<div class="tool-log">${{m.tools.map((t) => `<div>${{esc(t)}}</div>`).join("")}}</div>`
+            ? `<details class="tool-details"><summary>⚙️ ${{m.tools.length}} tool step${{m.tools.length === 1 ? "" : "s"}}</summary><div class="tool-log">${{m.tools.map((t) => `<div>${{esc(t)}}</div>`).join("")}}</div></details>`
             : "";
           const actionsHtml = m.role === "assistant" ? renderActionChipsHtml(m.actions) : "";
           return `
@@ -1223,6 +1346,18 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             </div>
           `;
         }}).join("") : '<div class="card muted">No shared messages recorded for this project yet.</div>';
+        if (res.live_turn) {{
+          renderOrUpdateActiveTurn(res.live_turn);
+        }} else if (res.busy) {{
+          renderOrUpdateActiveTurn({{
+            project: proj,
+            phase: "⏳ Processing on server...",
+            started_at: Date.now() / 1000,
+            tool_count: 0,
+            tools: [],
+            text: "",
+          }});
+        }}
         box.scrollTop = box.scrollHeight;
       }} catch (err) {{
         if (err.message !== "Authentication required") toast(err.message);
@@ -1235,6 +1370,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       const proj = document.getElementById("chat-project-select").value || state.activeProject;
       if (!prompt || !proj || state.isStreaming) return;
 
+      clearActiveTurnUi();
       state.isStreaming = true;
       input.value = "";
       input.style.height = "auto";
@@ -1266,13 +1402,18 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           <span>🤖 agy (streaming)</span>
           <span class="live-stat">⏳ Contacting agy... (0.0s)</span>
         </div>
-        <div class="tool-log" style="display:none;"></div>
+        <div class="tool-panel" style="display:none;">
+          <div class="tool-panel-head">⚙️ Tools (0)</div>
+          <div class="tool-log"></div>
+        </div>
         <div class="msg-body"><span class="muted">Waiting for response...</span></div>
       `;
       box.appendChild(liveBubble);
       box.scrollTop = box.scrollHeight;
 
       const sStat = liveBubble.querySelector(".live-stat");
+      const sToolPanel = liveBubble.querySelector(".tool-panel");
+      const sToolHead = liveBubble.querySelector(".tool-panel-head");
       const sTools = liveBubble.querySelector(".tool-log");
       const sText = liveBubble.querySelector(".msg-body");
 
@@ -1290,6 +1431,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       let fallbackToolIdx = 0;
       let accText = "";
       let streamStarted = false;
+      let receivedFinal = false;
       try {{
         const resp = await fetch("/api/chat/send", {{
           method: "POST",
@@ -1330,7 +1472,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               // Keepalive
             }} else if (ev.type === "tool") {{
               phaseLabel = "⚙️ Running tools...";
-              sTools.style.display = "block";
+              sToolPanel.style.display = "block";
               const key = ev.step_index !== null && ev.step_index !== undefined
                 ? String(ev.step_index)
                 : ("t_" + (fallbackToolIdx++));
@@ -1341,6 +1483,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
                 sTools.appendChild(row);
               }}
               row.textContent = ev.summary || ev.tool_name || "tool";
+              sToolHead.textContent = `⚙️ Tools (${{toolNodes.size}})`;
+              sTools.scrollTop = sTools.scrollHeight;
             }} else if (ev.type === "text_delta") {{
               phaseLabel = "✍️ Streaming...";
               accText += ev.text || "";
@@ -1348,6 +1492,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               sText.innerHTML = cleaned ? renderMarkdown(cleaned) : '<span class="muted">Preparing output...</span>';
             }} else if (ev.type === "done") {{
               isFinished = true;
+              receivedFinal = true;
               if (ev.text) accText = ev.text;
               const cleanedDone = stripStreamingProtocolTags(accText);
               sText.innerHTML = renderMarkdown(cleanedDone || accText);
@@ -1358,6 +1503,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               sStat.textContent = "✅ Done (" + (ev.duration_seconds || 0).toFixed(1) + "s)";
             }} else if (ev.type === "error") {{
               isFinished = true;
+              receivedFinal = true;
               sStat.textContent = "⚠️ Error";
               sText.innerHTML = `<span style="color:#ef4444;">${{esc(ev.error || "Unknown error")}}</span>`;
             }}
@@ -1377,12 +1523,25 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         clearInterval(timerId);
         state.isStreaming = false;
         document.getElementById("btn-chat-send").disabled = false;
-        document.getElementById("btn-chat-steer").style.display = "none";
-        document.getElementById("btn-chat-stop").style.display = "none";
-        setTimeout(() => {{
-          loadChatHistory();
-          refreshState();
-        }}, 500);
+        if (receivedFinal) {{
+          document.getElementById("btn-chat-steer").style.display = "none";
+          document.getElementById("btn-chat-stop").style.display = "none";
+          setTimeout(() => {{
+            loadChatHistory();
+            refreshState();
+          }}, 200);
+        }} else if (streamStarted) {{
+          // Stream closed mid-turn (mobile sleep/tailscale drop); immediately re-sync live_turn from server
+          setTimeout(() => {{
+            if (!state.isStreaming) {{
+              loadChatHistory();
+              refreshState();
+            }}
+          }}, 150);
+        }} else {{
+          document.getElementById("btn-chat-steer").style.display = "none";
+          document.getElementById("btn-chat-stop").style.display = "none";
+        }}
       }}
     }}
 
@@ -1573,10 +1732,46 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             if (ev.type === "project.updated" || ev.type === "schedule.updated" || ev.type === "notification" || ev.type === "settings.updated") {{
               refreshState();
             }} else if (
+              ev.type === "turn.start" ||
+              ev.type === "turn.tool" ||
+              ev.type === "turn.delta"
+            ) {{
+              if (state.activeTab === "chat" && !state.isStreaming && (!ev.project || ev.project === state.activeProject)) {{
+                const cur = activeTurnData || {{
+                  turn_id: ev.turn_id || "",
+                  project: ev.project || state.activeProject || "",
+                  source: ev.source || "web",
+                  phase: "🧠 Thinking...",
+                  started_at: ev.timestamp || (Date.now() / 1000),
+                  toolMap: {{}},
+                  toolSeq: 0,
+                  tools: [],
+                  text: "",
+                }};
+                const p = ev.payload || {{}};
+                if (ev.type === "turn.start") {{
+                  cur.phase = "🧠 Thinking...";
+                }} else if (ev.type === "turn.tool") {{
+                  cur.phase = "⚙️ Running tools...";
+                  const sk = p.step_index !== null && p.step_index !== undefined ? String(p.step_index) : ("s_" + (++cur.toolSeq));
+                  cur.toolMap[sk] = p.summary || p.tool_name || "tool";
+                  cur.tools = Object.values(cur.toolMap);
+                  cur.tool_count = cur.tools.length;
+                }} else if (ev.type === "turn.delta") {{
+                  cur.phase = "✍️ Streaming...";
+                  cur.text = (cur.text || "") + (p.text || "");
+                }}
+                renderOrUpdateActiveTurn(cur);
+              }}
+            }} else if (
               ev.type === "turn.done" ||
               ev.type === "turn.error" ||
+              ev.type === "turn.cancelled" ||
               (ev.type === "message.user" && ev.source !== "web")
             ) {{
+              if (ev.type === "turn.done" || ev.type === "turn.error" || ev.type === "turn.cancelled") {{
+                clearActiveTurnUi();
+              }}
               if (state.activeTab === "chat" && !state.isStreaming && (!ev.project || ev.project === state.activeProject)) {{
                 loadChatHistory();
               }}

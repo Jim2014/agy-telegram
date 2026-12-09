@@ -368,6 +368,7 @@ class WebUIServer:
             "model": (session.model if session else None) or getattr(self.bot.config, "default_model", ""),
             "effort": (session.effort if session else None) or getattr(self.bot.config, "default_effort", ""),
             "busy": bool(session.is_busy) if session else False,
+            "live_turn": self.bot.core.get_live_turn((session.active_project or "") if session else ""),
             "telegram_sync_mode": self.bot.core.get_telegram_sync_mode(),
             "privacy_mode": self.bot.core.is_privacy_mode(),
             "projects": projects,
@@ -511,6 +512,7 @@ class WebUIServer:
             "conversation_id": conv_id,
             "model": (session.model if session else None) or getattr(self.bot.config, "default_model", ""),
             "busy": bool(session.is_busy) if session else False,
+            "live_turn": self.bot.core.get_live_turn(proj),
             "messages": messages,
         })
 

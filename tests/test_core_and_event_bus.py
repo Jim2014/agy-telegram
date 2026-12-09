@@ -225,3 +225,61 @@ async def test_core_web_turn_triggers_deferred_restart_flag(tmp_path: Path, monk
     assert bot._restart_flag_file.exists() is False
     await asyncio.sleep(0.45)
     assert called == ["restarted"]
+
+
+@pytest.mark.asyncio
+async def test_core_get_live_turn_tracks_in_flight_tools_and_clears(tmp_path: Path, monkeypatch) -> None:
+    cfg = Config(
+        bot_token="123456789:ABCdefGHIjklMNOpqrsTUVwxyz",
+        allowed_chat_ids={100},
+        agy_working_dir=str(tmp_path),
+        sessions_file=str(tmp_path / "sessions.json"),
+        pairing_file=str(tmp_path / "pairing.json"),
+        traces_file=str(tmp_path / "traces.jsonl"),
+        schedules_file=str(tmp_path / "schedules.json"),
+        control_plane_db=str(tmp_path / "control_plane.db"),
+        bus_socket_path=str(tmp_path / "bus.sock"),
+        log_file=str(tmp_path / "gateway.log"),
+        error_log_file=str(tmp_path / "errors.log"),
+        lan_media_store_file=str(tmp_path / "lan_media.json"),
+        web_ui_enabled=False,
+    )
+    bot = AgyTelegramBot(cfg)
+    proj_dir = tmp_path / "demoapp"
+    proj_dir.mkdir()
+    bot.session_manager.create_project(100, "demoapp", str(proj_dir))
+
+    in_tool = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_stream(self, prompt, **kwargs):
+        yield AgyEvent(type="init", conversation_id="conv-live-1")
+        yield AgyEvent(
+            type="tool",
+            step_index=1,
+            tool_name="view_file",
+            tool_state="ACTIVE",
+            tool_info={"AbsolutePath": "/tmp/a.py"},
+        )
+        in_tool.set()
+        await release.wait()
+        yield AgyEvent(type="text_delta", text_delta="Live result")
+        yield AgyEvent(type="result", response="Live result", duration_seconds=0.5)
+
+    monkeypatch.setattr(AgyBridge, "run_streaming", slow_stream)
+
+    assert bot.core.get_live_turn("demoapp") is None
+    _q, task = bot.core.start_background_turn(100, "demoapp", "Track me", source="web")
+    await asyncio.wait_for(in_tool.wait(), timeout=3.0)
+
+    snap = bot.core.get_live_turn("demoapp")
+    assert snap is not None
+    assert snap["project"] == "demoapp"
+    assert snap["tool_count"] == 1
+    assert len(snap["tools"]) == 1
+    assert "Running tools" in snap["phase"]
+
+    release.set()
+    await asyncio.wait_for(task, timeout=3.0)
+    await asyncio.sleep(0.05)
+    assert bot.core.get_live_turn("demoapp") is None
