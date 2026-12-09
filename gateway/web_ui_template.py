@@ -114,18 +114,35 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     .busy-dot.active {{ display: block; }}
     .nav-menu {{
       display: none;
-      position: absolute;
-      top: 100%;
-      left: 0;
-      right: 0;
-      max-height: calc(100dvh - 60px);
+      position: fixed;
+      inset: 0;
+      z-index: 60;
       overflow-y: auto;
-      background: var(--surface);
-      border-bottom: 2px solid var(--accent);
-      box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
-      padding: 8px 10px 10px;
-      z-index: 45;
+      overscroll-behavior: contain;
+      background: var(--bg);
+      padding: 0 12px calc(16px + env(safe-area-inset-bottom));
     }}
+    .nav-menu-head, .subbar {{
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 36px;
+    }}
+    .nav-menu-head {{
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      padding: 8px 0;
+      margin-bottom: 8px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+    }}
+    .nav-title {{ flex: 1 1 auto; font-size: 17px; font-weight: 700; }}
+    .subbar {{ display: none; }}
+    body.sub-page .topbar-row {{ display: none; }}
+    body.sub-page .subbar {{ display: flex; }}
+    body.menu-open {{ overflow: hidden; }}
+    .menu-quota {{ margin: 4px 0 10px; }}
     .menu-controls-grid {{
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -165,7 +182,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       color: var(--text);
       font-weight: 600;
       font-size: 14px;
-      min-height: 46px;
+      min-height: 58px;
       padding: 8px 12px;
       border-radius: 10px;
       cursor: pointer;
@@ -175,6 +192,15 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }}
     .menu-item:active {{ filter: brightness(1.15); }}
     .menu-item-wide {{ grid-column: 1 / -1; }}
+    .mi-txt {{ flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }}
+    .mi-sub {{
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }}
+    .menu-item[aria-selected="true"] .mi-sub {{ color: var(--accent-fg); opacity: 0.85; }}
     .mi-ico {{
       flex-shrink: 0;
       width: 28px;
@@ -268,7 +294,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       word-break: break-word;
     }}
     .menu-backdrop {{
-      display: none;
+      display: none !important;
       position: fixed;
       inset: 0;
       background: rgba(0, 0, 0, 0.6);
@@ -843,24 +869,28 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         <option value="off">TG: Off</option>
       </select>
     </div>
-    <nav id="nav-menu" class="nav-menu" role="menu" aria-label="Navigation Menu">
+    <div class="subbar" id="subbar">
+      <button type="button" class="btn icon-btn menu-btn" id="btn-subpage-back" aria-label="Back to chat" title="Back to chat">←</button>
+      <span class="nav-title" id="subbar-title">Page</span>
+    </div>
+    <nav id="nav-menu" class="nav-menu" role="dialog" aria-modal="true" aria-label="Navigation Menu">
+      <div class="nav-menu-head">
+        <span class="nav-title">Menu</span>
+        <span id="global-busy-pill" class="status-pill">Idle</span>
+        <button type="button" class="btn icon-btn menu-btn" id="btn-menu-close" aria-label="Close menu" title="Close">✕</button>
+      </div>
+      <div id="menu-quota" class="menu-quota"></div>
       <div class="nav-menu-list" role="tablist" aria-label="Workspace Sections">
-        <button type="button" class="menu-item tab-btn menu-item-wide" role="tab" id="tab-chat" aria-selected="true" data-tab="chat"><span class="mi-ico">💬</span><span class="mi-lbl">Chat</span></button>
-        <button type="button" class="menu-item tab-btn" role="tab" id="tab-board" aria-selected="false" data-tab="board"><span class="mi-ico">🎛️</span><span class="mi-lbl">Board</span></button>
-        <button type="button" class="menu-item tab-btn" role="tab" id="tab-files" aria-selected="false" data-tab="files"><span class="mi-ico">📁</span><span class="mi-lbl">Files</span></button>
-        <button type="button" class="menu-item tab-btn" role="tab" id="tab-schedules" aria-selected="false" data-tab="schedules"><span class="mi-ico">⏰</span><span class="mi-lbl">Tasks</span></button>
-        <button type="button" class="menu-item tab-btn" role="tab" id="tab-reports" aria-selected="false" data-tab="reports"><span class="mi-ico">📄</span><span class="mi-lbl">Reports</span></button>
-        <button type="button" class="menu-item tab-btn" role="tab" id="tab-skills" aria-selected="false" data-tab="skills"><span class="mi-ico">🧩</span><span class="mi-lbl">Skills</span></button>
-        <button type="button" class="menu-item tab-btn" role="tab" id="tab-settings" aria-selected="false" data-tab="settings"><span class="mi-ico">⚙️</span><span class="mi-lbl">Settings</span></button>
-        <button type="button" class="menu-item tab-btn menu-item-wide" role="tab" id="tab-usage" aria-selected="false" data-tab="usage">
-          <span class="mi-ico">📊</span>
-          <span class="mi-lbl">Usage &amp; Quota</span>
-          <span id="menu-usage-meta" class="mi-meta">0 turns</span>
-        </button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-board" aria-selected="false" data-tab="board"><span class="mi-ico">🎛️</span><span class="mi-txt"><span class="mi-lbl">Board</span><span class="mi-sub">Projects &amp; events</span></span></button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-files" aria-selected="false" data-tab="files"><span class="mi-ico">📁</span><span class="mi-txt"><span class="mi-lbl">Files</span><span class="mi-sub">Browse workspace</span></span></button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-schedules" aria-selected="false" data-tab="schedules"><span class="mi-ico">⏰</span><span class="mi-txt"><span class="mi-lbl">Tasks</span><span class="mi-sub">Schedules &amp; digest</span></span></button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-reports" aria-selected="false" data-tab="reports"><span class="mi-ico">📄</span><span class="mi-txt"><span class="mi-lbl">Reports</span><span class="mi-sub">HTML reports &amp; logs</span></span></button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-skills" aria-selected="false" data-tab="skills"><span class="mi-ico">🧩</span><span class="mi-txt"><span class="mi-lbl">Skills</span><span class="mi-sub">Skills &amp; artifacts</span></span></button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-settings" aria-selected="false" data-tab="settings"><span class="mi-ico">⚙️</span><span class="mi-txt"><span class="mi-lbl">Settings</span><span class="mi-sub">Model, effort, access</span></span></button>
+        <button type="button" class="menu-item tab-btn menu-item-wide" role="tab" id="tab-usage" aria-selected="false" data-tab="usage"><span class="mi-ico">📊</span><span class="mi-txt"><span class="mi-lbl">Usage &amp; Quota</span><span class="mi-sub">Limits, credits, tokens</span></span></button>
       </div>
       <div class="nav-menu-foot">
-        <span id="global-busy-pill" class="status-pill">Idle</span>
-        <span id="chat-session-meta" class="mono nav-session-meta">-</span>
+        <span id="menu-usage-meta" class="mono nav-session-meta">0 turns</span>
         <button type="button" class="btn compact" id="btn-refresh-all">🔄 Refresh</button>
       </div>
     </nav>
@@ -1372,11 +1402,24 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       return json;
     }}
 
+    const PAGE_TITLES = {{
+      board: "🎛️ Board",
+      files: "📁 Files",
+      schedules: "⏰ Tasks",
+      reports: "📄 Reports",
+      skills: "🧩 Skills",
+      settings: "⚙️ Settings",
+      usage: "📊 Usage & Quota",
+    }};
+
     function selectTab(tab, projOverride = "") {{
       const valid = ["board", "chat", "files", "schedules", "reports", "skills", "settings", "usage"];
       if (!valid.includes(tab)) tab = "chat";
       state.activeTab = tab;
       document.body.classList.toggle("tab-chat", tab === "chat");
+      document.body.classList.toggle("sub-page", tab !== "chat");
+      const subTitle = document.getElementById("subbar-title");
+      if (subTitle) subTitle.textContent = PAGE_TITLES[tab] || "";
       document.querySelectorAll(".tab-btn").forEach((btn) => {{
         btn.setAttribute("aria-selected", btn.dataset.tab === tab ? "true" : "false");
       }});
@@ -1751,8 +1794,6 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       const proj = document.getElementById("chat-project-select").value || state.activeProject || "default";
       try {{
         const res = await apiFetch(`/api/chat/history?project=${{encodeURIComponent(proj)}}`);
-        const conv = res.conversation_id ? res.conversation_id.slice(0, 8) + "..." : "(new)";
-        document.getElementById("chat-session-meta").textContent = `${{proj}} · conv=${{conv}} · model=${{res.model || "default"}}`;
         clearActiveTurnUi();
         const box = document.getElementById("chat-messages");
         const msgs = res.messages || [];
@@ -2163,23 +2204,43 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       return String(n);
     }}
 
+    function quotaLabel(name) {{
+      return String(name || "Limit").replace(/\s*remaining\s*$/i, "");
+    }}
+
+    function renderQuotaGroups(groups, compact) {{
+      return groups.map((g) => `
+        <div class="card">
+          <div class="quota-group-title">${{esc(g.name)}}</div>
+          ${{(g.buckets || []).map((b) => {{
+            const left = Math.max(0, Math.min(100, Number(b.remaining_pct)));
+            const cls = left <= 10 ? "crit" : (left <= 30 ? "warn" : "");
+            return `<div class="quota-row">
+              <div class="quota-head"><span>${{esc(quotaLabel(b.name))}}</span><span class="quota-pct"><b>${{left}}% left</b> · ${{b.used_pct}}% used</span></div>
+              <div class="quota-bar"><div class="quota-fill ${{cls}}" style="width:${{left}}%"></div></div>
+              ${{b.reset && !compact ? `<div class="quota-foot">Resets ${{esc(b.reset)}}</div>` : ""}}
+            </div>`;
+          }}).join("")}}
+        </div>`).join("");
+    }}
+
+    window.loadMenuQuota = async function() {{
+      const host = document.getElementById("menu-quota");
+      if (!host) return;
+      try {{
+        const res = await apiFetch("/api/usage");
+        const groups = (res.quota || {{}}).groups || [];
+        host.innerHTML = groups.length ? renderQuotaGroups(groups, true) : "";
+      }} catch (err) {{ /* menu stays usable without quota */ }}
+    }};
+
     window.loadUsage = async function(force = false) {{
       try {{
         const res = await apiFetch("/api/usage" + (force ? "?refresh=1" : ""));
         const q = res.quota || {{}};
         const groups = q.groups || [];
-        document.getElementById("usage-quota").innerHTML = groups.length ? groups.map((g) => `
-          <div class="card">
-            <div class="quota-group-title">${{esc(g.name)}}</div>
-            ${{(g.buckets || []).map((b) => {{
-              const cls = b.remaining_pct <= 10 ? "crit" : (b.remaining_pct <= 30 ? "warn" : "");
-              return `<div class="quota-row">
-                <div class="quota-head"><span>${{esc(b.name)}}</span><span class="quota-pct">${{b.used_pct}}% used · ${{b.remaining_pct}}% left</span></div>
-                <div class="quota-bar"><div class="quota-fill ${{cls}}" style="width:${{Math.max(0, Math.min(100, b.remaining_pct))}}%"></div></div>
-                <div class="quota-foot">${{b.reset ? "Resets " + esc(b.reset) : ""}}</div>
-              </div>`;
-            }}).join("")}}
-          </div>`).join("")
+        document.getElementById("usage-quota").innerHTML = groups.length
+          ? renderQuotaGroups(groups, false)
           : '<div class="card muted">Could not fetch quota from agy. Check CLI authentication.</div>';
 
         document.getElementById("usage-credits").innerHTML = q.credits !== null && q.credits !== undefined
@@ -2298,12 +2359,20 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     function setMenuOpen(open) {{
       const menu = document.getElementById("nav-menu");
-      const backdrop = document.getElementById("menu-backdrop");
       const btn = document.getElementById("btn-menu-toggle");
-      if (!menu || !backdrop || !btn) return;
+      if (!menu || !btn) return;
       menu.classList.toggle("open", !!open);
-      backdrop.classList.toggle("open", !!open);
+      document.body.classList.toggle("menu-open", !!open);
       btn.setAttribute("aria-expanded", open ? "true" : "false");
+      if (open) {{
+        menu.scrollTop = 0;
+        loadMenuQuota();
+      }}
+    }}
+
+    function goBackToChat() {{
+      setMenuOpen(false);
+      setHashRoute("chat", state.activeProject);
     }}
 
     document.getElementById("btn-menu-toggle").addEventListener("click", (e) => {{
@@ -2311,9 +2380,12 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       const menu = document.getElementById("nav-menu");
       setMenuOpen(!menu.classList.contains("open"));
     }});
-    document.getElementById("menu-backdrop").addEventListener("click", () => setMenuOpen(false));
+    document.getElementById("btn-menu-close").addEventListener("click", () => setMenuOpen(false));
+    document.getElementById("btn-subpage-back").addEventListener("click", goBackToChat);
     document.addEventListener("keydown", (e) => {{
-      if (e.key === "Escape") setMenuOpen(false);
+      if (e.key !== "Escape") return;
+      if (document.getElementById("nav-menu").classList.contains("open")) setMenuOpen(false);
+      else if (state.activeTab !== "chat") goBackToChat();
     }});
 
     document.querySelectorAll(".tab-btn").forEach((btn) => {{

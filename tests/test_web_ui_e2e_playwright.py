@@ -25,6 +25,15 @@ async def _launch_headless_browser(pw):
         pytest.skip(f"No headless Chrome/Chromium browser executable available: {exc}")
 
 
+async def _open_menu(page) -> None:
+    """Return to the chat view if on a sub-page, then open the full-screen menu."""
+    if await page.evaluate("document.body.classList.contains('sub-page')"):
+        await page.click("#btn-subpage-back")
+        await page.locator("#panel-chat.active").wait_for(state="visible", timeout=5000)
+    await page.click("#btn-menu-toggle")
+    await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
+
+
 @pytest.fixture
 def e2e_bot(tmp_path: Path) -> AgyTelegramBot:
     cfg = Config(
@@ -264,8 +273,7 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 ).wait_for(state="visible", timeout=5000)
 
                 # Flow 5: Hamburger menu session controls, Board (2x2 KPIs), Files, Tasks, and Reports
-                await page.click("#btn-menu-toggle")
-                await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
+                await _open_menu(page)
                 await page.click("#tab-settings")
                 await page.locator("#panel-settings.active").wait_for(state="visible", timeout=5000)
                 await page.select_option("#menu-effort-select", "high")
@@ -276,8 +284,7 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 assert sess.get_permission_preset("demoapp") == "turbo"
                 e2e_bot.client.send_message.assert_not_called()
 
-                await page.click("#btn-menu-toggle")
-                await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
+                await _open_menu(page)
                 await page.click("#tab-board")
                 await page.locator("#board-projects .card").filter(has_text="demoapp").wait_for(
                     state="visible",
@@ -289,8 +296,7 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 assert len(kpi_rows) == 4
                 assert kpi_rows[0] == kpi_rows[1] and kpi_rows[2] == kpi_rows[3] and kpi_rows[2] > kpi_rows[0]
 
-                await page.click("#btn-menu-toggle")
-                await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
+                await _open_menu(page)
                 await page.click("#tab-files")
                 await page.locator("#files-list").filter(has_text="README.md").wait_for(
                     state="visible",
@@ -302,8 +308,7 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 assert overflow_files is False
 
                 for tab_id in ("#tab-schedules", "#tab-reports"):
-                    await page.click("#btn-menu-toggle")
-                    await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
+                    await _open_menu(page)
                     await page.click(tab_id)
                     await page.wait_for_timeout(150)
                     overflow = await page.evaluate(
@@ -471,14 +476,13 @@ async def test_playwright_mobile_skills_and_artifacts_panel(
             page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
             try:
                 await page.goto(f"{base_url}/?token=e2e-test-token#/chat/demoapp", wait_until="networkidle")
-                await page.click("#btn-menu-toggle")
-                await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
+                await _open_menu(page)
 
-                # Menu keeps a symmetric grid: Chat and Usage full width around a 2x3 block
+                # Menu is a full-screen page: a 2x3 grid of sub-pages plus a full-width Usage entry
                 tops = await page.evaluate(
                     "Array.from(document.querySelectorAll('#nav-menu .tab-btn')).map(b => Math.round(b.getBoundingClientRect().top))"
                 )
-                assert len(tops) == 8
+                assert len(tops) == 7
 
                 await page.click("#tab-skills")
                 row = page.locator("#artifacts-list .file-row").filter(has_text="implementation_plan.md")
@@ -508,6 +512,121 @@ async def test_playwright_mobile_skills_and_artifacts_panel(
                 await viewer.wait_for_load_state("domcontentloaded")
                 assert "first step" in await viewer.content()
                 await viewer.close()
+
+                assert page_errors == []
+                assert console_errors == []
+            finally:
+                await context.close()
+                await browser.close()
+    finally:
+        await e2e_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_playwright_mobile_fullscreen_menu_subpages_and_quota(
+    e2e_bot: AgyTelegramBot,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    playwright = pytest.importorskip("playwright.async_api")
+
+    proj_dir = tmp_path / "demoapp"
+    proj_dir.mkdir()
+    e2e_bot.session_manager.create_project(100, "demoapp", str(proj_dir))
+    e2e_bot.control_plane.register_project("demoapp", str(proj_dir), chat_id=100)
+
+    async def fake_readonly(agy_bin, slash_cmd):
+        if slash_cmd == "/usage":
+            return {"command": {"data": {"groups": [
+                {"name": "Gemini Models", "buckets": [
+                    {"name": "Weekly Limit Remaining", "remaining_fraction": 0.56, "reset_time": "2026-12-13T17:30:55Z"},
+                    {"name": "Five Hour Limit Remaining", "remaining_fraction": 0.08, "reset_time": "2026-12-09T17:42:45Z"},
+                ]},
+            ]}}}
+        return {"command": {"data": {"remaining_credits": 7}}}
+
+    monkeypatch.setattr("gateway.web_ui._run_agy_readonly_cmd", fake_readonly)
+
+    port = await e2e_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with playwright.async_playwright() as pw:
+            browser = await _launch_headless_browser(pw)
+            context = await browser.new_context(
+                viewport={"width": 390, "height": 844},
+                device_scale_factor=2,
+                is_mobile=True,
+                has_touch=True,
+            )
+            page = await context.new_page()
+            page_errors = []
+            console_errors = []
+            page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+            page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+
+            async def no_overflow() -> bool:
+                return not await page.evaluate("document.documentElement.scrollWidth > window.innerWidth + 2")
+
+            try:
+                await page.goto(f"{base_url}/?token=e2e-test-token#/chat/demoapp", wait_until="networkidle")
+
+                # Chat is the home view: topbar visible, no sub-page bar
+                assert await page.locator(".topbar-row").is_visible()
+                assert await page.locator("#subbar").is_visible() is False
+
+                # Menu covers the whole viewport, has no Chat entry and no conversation id
+                await page.click("#btn-menu-toggle")
+                await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
+                box = await page.locator("#nav-menu").bounding_box()
+                assert box is not None
+                assert box["x"] == 0 and box["y"] == 0
+                assert box["width"] >= 389 and box["height"] >= 843
+                assert await page.locator("#tab-chat").count() == 0
+                menu_text = await page.locator("#nav-menu").inner_text()
+                assert "conv=" not in menu_text and "conv" not in menu_text.lower().split()
+
+                # Quota (remaining and used) is visible right in the menu, with warning color when low
+                await page.locator("#menu-quota .quota-row").first.wait_for(state="visible", timeout=5000)
+                assert "56% left" in await page.locator("#menu-quota").inner_text()
+                assert await page.locator("#menu-quota .quota-fill.crit").count() == 1
+                assert await no_overflow()
+
+                # Opening a page closes the menu and shows a full-screen sub-page with a back bar
+                await page.click("#tab-usage")
+                await page.locator("#panel-usage.active").wait_for(state="visible", timeout=5000)
+                assert await page.locator("#nav-menu.open").count() == 0
+                assert await page.locator(".topbar-row").is_visible() is False
+                assert "Usage" in await page.locator("#subbar-title").inner_text()
+                await page.locator("#usage-quota .quota-row").first.wait_for(state="visible", timeout=5000)
+                usage_text = await page.locator("#usage-quota").inner_text()
+                assert "56% left" in usage_text and "44% used" in usage_text
+                assert "Resets" in usage_text
+                assert "Weekly Limit" in usage_text and "Remaining" not in usage_text
+                await page.locator("#usage-session .stat").first.wait_for(state="visible", timeout=5000)
+                assert await no_overflow()
+
+                # Closing the sub-page goes straight back to chat
+                await page.click("#btn-subpage-back")
+                await page.locator("#panel-chat.active").wait_for(state="visible", timeout=5000)
+                assert await page.locator(".topbar-row").is_visible()
+                assert await page.locator("#subbar").is_visible() is False
+                assert page.url.endswith("#/chat/demoapp")
+
+                # Settings is also a full-screen sub-page; Escape returns to chat
+                await page.click("#btn-menu-toggle")
+                await page.click("#tab-settings")
+                await page.locator("#menu-model-select").wait_for(state="visible", timeout=5000)
+                sel_box = await page.locator("#menu-perm-select").bounding_box()
+                assert sel_box is not None and sel_box["width"] > 300
+                assert await no_overflow()
+                await page.keyboard.press("Escape")
+                await page.locator("#panel-chat.active").wait_for(state="visible", timeout=5000)
+
+                # Menu close button returns to chat without changing page
+                await page.click("#btn-menu-toggle")
+                await page.click("#btn-menu-close")
+                assert await page.locator("#nav-menu.open").count() == 0
+                assert await page.locator("#panel-chat.active").is_visible()
 
                 assert page_errors == []
                 assert console_errors == []
