@@ -585,7 +585,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       font-size: 11px;
     }}
     .dir-browser-list {{
-      max-height: 220px;
+      max-height: 44vh;
+      min-height: 180px;
       overflow-y: auto;
       border: 1px solid var(--border);
       border-radius: 10px;
@@ -1159,11 +1160,16 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           <button type="button" class="btn compact" id="btn-board-refresh">🔄 Refresh</button>
         </div>
       </div>
-      <div id="new-proj-form" class="card" style="display:none;">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-          <h2 style="margin:0;">➕ Add / New Project</h2>
-          <button type="button" class="btn compact" id="btn-new-proj-close" aria-label="Close">✕</button>
-        </div>
+      <div id="board-projects"></div>
+      <div class="section-head">
+        <h2>Recent Bus &amp; Control Events</h2>
+      </div>
+      <div id="board-events"></div>
+    </section>
+
+    <!-- NEW PROJECT FULL-SCREEN SUB-PAGE -->
+    <section id="panel-new-project" class="panel" role="tabpanel">
+      <div id="new-proj-form" class="card">
         <div class="proj-roots-head">
           <span>Workspace Roots</span>
           <button type="button" class="btn compact" id="btn-add-root-toggle">+ Add Root</button>
@@ -1209,19 +1215,17 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           </div>
         </div>
 
-        <div class="sched-stack" style="margin-top:8px;">
+        <div class="sched-stack" style="margin-top:10px;">
           <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
             <input id="new-proj-init" type="checkbox" style="width:auto;" checked />
             Install <code>agy-bus.md</code> rule automatically
           </label>
-          <button type="button" class="btn primary btn-full-mobile" id="btn-new-proj-create">Add Project</button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn" id="btn-new-proj-close" style="flex:0 0 auto;">Cancel</button>
+            <button type="button" class="btn primary" id="btn-new-proj-create" style="flex:1 1 auto;">Add Project</button>
+          </div>
         </div>
       </div>
-      <div id="board-projects"></div>
-      <div class="section-head">
-        <h2>Recent Bus &amp; Control Events</h2>
-      </div>
-      <div id="board-events"></div>
     </section>
 
     <!-- CHAT PANEL -->
@@ -1751,6 +1755,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     const PAGE_TITLES = {{
       board: "🎛️ Board",
+      "new-project": "➕ New Project",
       files: "📁 Files",
       schedules: "⏰ Tasks",
       reports: "📄 Reports",
@@ -1760,7 +1765,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }};
 
     function selectTab(tab, projOverride = "") {{
-      const valid = ["board", "chat", "files", "schedules", "reports", "skills", "settings", "usage"];
+      const valid = ["board", "new-project", "chat", "files", "schedules", "reports", "skills", "settings", "usage"];
       if (!valid.includes(tab)) tab = "chat";
       state.activeTab = tab;
       document.body.classList.toggle("tab-chat", tab === "chat");
@@ -1793,6 +1798,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         loadModelsList(false);
       }} else if (tab === "usage") {{
         loadUsage();
+      }} else if (tab === "new-project") {{
+        loadProjectRoots(true);
       }}
     }}
 
@@ -3134,13 +3141,10 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }}
 
     document.getElementById("btn-new-proj-toggle").addEventListener("click", () => {{
-      const f = document.getElementById("new-proj-form");
-      const opening = f.style.display === "none";
-      f.style.display = opening ? "block" : "none";
-      if (opening) loadProjectRoots(true);
+      setHashRoute("new-project");
     }});
     document.getElementById("btn-new-proj-close").addEventListener("click", () => {{
-      document.getElementById("new-proj-form").style.display = "none";
+      setHashRoute("board");
     }});
     document.getElementById("btn-add-root-toggle").addEventListener("click", () => {{
       const row = document.getElementById("add-root-row");
@@ -3221,10 +3225,10 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         document.getElementById("new-proj-folder-name").value = "";
         projBrowser.selectedPath = "";
         projBrowser.autoFilledName = "";
-        document.getElementById("new-proj-form").style.display = "none";
         state.activeProject = name;
         toast(`Added project ${{name}}`);
         await refreshState();
+        setHashRoute("chat", name);
       }} catch (err) {{
         if (err.message !== "Authentication required") toast(err.message);
       }}
