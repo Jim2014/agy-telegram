@@ -179,3 +179,31 @@ def test_lan_media_config_defaults_and_overrides(tmp_path):
     assert cfg.lan_file_base_url == "http://{lan_ip}:9423"
     assert cfg.lan_file_root_dir == str(tmp_path)
 
+
+def test_web_ui_config_defaults_and_overrides(tmp_path):
+    default_cfg = Config()
+    assert default_cfg.web_ui_enabled is False
+    assert default_cfg.web_ui_port == 8765
+    assert default_cfg.web_ui_bind == "0.0.0.0"
+    assert default_cfg.web_ui_public_host == ""
+    assert default_cfg.web_ui_token == ""
+    assert default_cfg.web_ui_token_file == "runtime/web_ui_token.txt"
+
+    env_file = tmp_path / ".web.env"
+    env_file.write_text(
+        "BOT_TOKEN=123456789:ABCdefGHIjklMNOpqrsTUVwxyz\n"
+        "WEB_UI_ENABLED=true\n"
+        "WEB_UI_PORT=9000\n"
+        "WEB_UI_BIND=tailscale\n"
+        "WEB_UI_PUBLIC_HOST=tailscale\n"
+        "WEB_UI_TOKEN=custom-tok\n"
+        "WEB_UI_TOKEN_FILE=runtime/custom_web_tok.txt\n"
+    )
+    cfg = Config.load(env_path=env_file)
+    assert cfg.web_ui_enabled is True
+    assert cfg.web_ui_port == 9000
+    assert cfg.web_ui_bind == "tailscale"
+    assert cfg.web_ui_public_host == "tailscale"
+    assert cfg.web_ui_token == "custom-tok"
+    assert cfg.web_ui_token_file == "runtime/custom_web_tok.txt"
+

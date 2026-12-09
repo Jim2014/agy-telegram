@@ -66,6 +66,13 @@ This document outlines the milestones and roadmap for integrating new Google Ant
 
 ---
 
+### 📋 Milestone 9: Optional Parallel Mobile Web UI & Telegram Deep Links
+- [x] **9.1 Parallel `aiohttp` + SSE Web Cockpit (`gateway/web_ui.py`, `gateway/web_ui_template.py`)**: Opt-in (`WEB_UI_ENABLED=false` by default) mobile-first SPA sharing live `ControlPlaneDB`, `TaskScheduler`, `SessionManager`, `AgyBridge`, and `runtime/artifacts/` with Telegram.
+- [x] **9.2 Tailscale & Token Auth Integration**: Supports `WEB_UI_BIND=tailscale`, `WEB_UI_PUBLIC_HOST=tailscale`, and persistent `0600` token / `HttpOnly` cookie authentication.
+- [x] **9.3 Telegram Deep Links & `/web` Command**: Appends clickable Web UI links (`Open Control Board`, `Open Chat`, `Manage Schedules`, `View in Browser`) to Telegram notifications, digests, restart notices, and HTML exports whenever Web UI is enabled.
+
+---
+
 ## Status Log
 
 | Milestone | Feature Description | Status | Completed At |
@@ -78,3 +85,4 @@ This document outlines the milestones and roadmap for integrating new Google Ant
 | **Milestone 6** | Dynamic Placeholders, Clean HTML Delivery & Pinned Banner | ✅ Completed | 2026-08-19 |
 | **Milestone 7** | Voice Broadcast & Spoken Audio Subsystem | ✅ Completed | 2026-08-20 |
 | **Milestone 8** | Project Control Plane, `agy-bus` CLI, `/board` & `/digest` | ✅ Completed | 2026-12-06 |
+| **Milestone 9** | Optional Parallel Mobile Web UI & Telegram Deep Links | ✅ Completed | 2026-12-08 |

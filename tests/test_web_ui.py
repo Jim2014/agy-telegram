@@ -1,0 +1,221 @@
+"""Integration and unit tests for gateway.web_ui parallel Web Cockpit and Telegram deep links."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import aiohttp
+import pytest
+
+from gateway.agy_bridge import AgyBridge, AgyEvent
+from gateway.bot import AgyTelegramBot
+from gateway.config import Config
+from gateway.web_ui import WebUIServer
+
+
+@pytest.fixture
+def web_bot(tmp_path: Path) -> AgyTelegramBot:
+    cfg = Config(
+        bot_token="123456789:ABCdefGHIjklMNOpqrsTUVwxyz",
+        allowed_chat_ids={100},
+        agy_working_dir=str(tmp_path),
+        stream_throttle_seconds=0.01,
+        sessions_file=str(tmp_path / "sessions.json"),
+        pairing_file=str(tmp_path / "pairing.json"),
+        traces_file=str(tmp_path / "traces.jsonl"),
+        schedules_file=str(tmp_path / "schedules.json"),
+        control_plane_db=str(tmp_path / "control_plane.db"),
+        bus_socket_path=str(tmp_path / "bus.sock"),
+        log_file=str(tmp_path / "gateway.log"),
+        error_log_file=str(tmp_path / "errors.log"),
+        lan_media_store_file=str(tmp_path / "lan_media.json"),
+        web_ui_enabled=True,
+        web_ui_bind="127.0.0.1",
+        web_ui_port=0,
+        web_ui_token="test-secret-token",
+        web_ui_token_file=str(tmp_path / "web_ui_token.txt"),
+    )
+    bot = AgyTelegramBot(cfg)
+    bot.client.send_message = AsyncMock(return_value={"message_id": 201})
+    bot.client.edit_message_text = AsyncMock(return_value={"message_id": 201})
+    bot.client.send_document = AsyncMock(return_value={"message_id": 202})
+    bot.client.answer_callback_query = AsyncMock(return_value=True)
+    bot.client.pin_chat_message = AsyncMock(return_value=True)
+    return bot
+
+
+@pytest.mark.asyncio
+async def test_web_ui_auth_control_board_reports_and_deep_links(web_bot: AgyTelegramBot, tmp_path: Path) -> None:
+    proj_dir = tmp_path / "demoapp"
+    proj_dir.mkdir()
+    web_bot.session_manager.create_project(100, "demoapp", str(proj_dir))
+    web_bot.control_plane.register_project("demoapp", str(proj_dir), chat_id=100)
+
+    art_dir = tmp_path / "artifacts"
+    art_dir.mkdir(parents=True, exist_ok=True)
+    (art_dir / "sample_report.html").write_text("<!DOCTYPE html><html><body><h1>OK</h1></body></html>", encoding="utf-8")
+
+    # Deep links are omitted when Web UI is not running
+    assert web_bot.get_web_ui_link(fragment="/board") == ""
+    await web_bot.process_update({"message": {"chat": {"id": 100}, "text": "/web", "message_id": 1}})
+    assert "disabled" in web_bot.client.send_message.call_args[1]["text"].lower()
+
+    port = await web_bot.web_ui.start()
+    try:
+        assert port > 0
+        base_url = f"http://127.0.0.1:{port}"
+
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            # 1. Unauthenticated API call returns 401
+            async with client.get(f"{base_url}/api/state") as resp:
+                assert resp.status == 401
+
+            # 2. Opening /?token=... sets HttpOnly cookie and preserves SPA HTML
+            async with client.get(f"{base_url}/?token=test-secret-token") as resp:
+                assert resp.status == 200
+                html_text = await resp.text()
+                assert "agy-telegram Web Cockpit" in html_text
+                assert 'name="color-scheme" content="light dark"' in html_text
+
+            # Cookie is now attached to subsequent client requests
+            async with client.get(f"{base_url}/api/state") as resp:
+                assert resp.status == 200
+                data = await resp.json()
+                assert data["ok"] is True
+                assert any(p["name"] == "demoapp" for p in data["projects"])
+
+            # 3. Project pause/role/init-rule and schedule CRUD work over REST
+            async with client.post(f"{base_url}/api/projects/demoapp/status", json={"status": "paused"}) as resp:
+                assert resp.status == 200
+                assert (await resp.json())["project"]["status"] == "paused"
+
+            async with client.post(f"{base_url}/api/projects/demoapp/role", json={"role": "Demo runner"}) as resp:
+                assert resp.status == 200
+                assert (await resp.json())["project"]["role"] == "Demo runner"
+
+            async with client.post(f"{base_url}/api/projects/demoapp/init-rule", json={}) as resp:
+                assert resp.status == 200
+                assert (proj_dir / ".agents" / "rules" / "agy-bus.md").is_file()
+
+            async with client.post(
+                f"{base_url}/api/schedules",
+                json={"project": "demoapp", "schedule": "30m", "prompt": "Check status", "kind": "heartbeat"},
+            ) as resp:
+                assert resp.status == 200
+                tid = (await resp.json())["task"]["task_id"]
+
+            async with client.post(f"{base_url}/api/schedules/{tid}/toggle", json={}) as resp:
+                assert resp.status == 200
+                assert (await resp.json())["task"]["enabled"] is False
+
+            async with client.delete(f"{base_url}/api/schedules/{tid}") as resp:
+                assert resp.status == 200
+
+            # 4. Reports listing & path traversal protection
+            async with client.get(f"{base_url}/api/reports") as resp:
+                assert resp.status == 200
+                reps = (await resp.json())["reports"]
+                assert any(r["filename"] == "sample_report.html" for r in reps)
+
+            async with client.get(f"{base_url}/reports/sample_report.html") as resp:
+                assert resp.status == 200
+                assert "<h1>OK</h1>" in await resp.text()
+
+            async with client.get(f"{base_url}/reports/..%2Fsessions.json") as resp:
+                assert resp.status in (400, 403, 404)
+
+        # 5. Telegram /web, /board, /digest, and bus notify include clickable Web UI deep links
+        web_bot.client.send_message.reset_mock()
+        await web_bot.process_update({"message": {"chat": {"id": 100}, "text": "/web", "message_id": 2}})
+        web_msg = web_bot.client.send_message.call_args[1]["text"]
+        assert f"http://127.0.0.1:{port}/?token=test-secret-token#/board" in web_msg
+        assert f"http://127.0.0.1:{port}/?token=test-secret-token#/chat/demoapp" in web_msg
+
+        web_bot.client.send_message.reset_mock()
+        await web_bot._handle_bus_notify(100, "demoapp", "alert", "Disk", "Low space")
+        notify_msg = web_bot.client.send_message.call_args[1]["text"]
+        assert "#/chat/demoapp" in notify_msg
+        assert "Open demoapp in Web UI" in notify_msg
+
+        web_bot.client.send_message.reset_mock()
+        await web_bot.process_update({"message": {"chat": {"id": 100}, "text": "/digest", "message_id": 3}})
+        assert "Open Schedules &amp; Digest in Web UI" in web_bot.client.send_message.call_args[1]["text"]
+    finally:
+        await web_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_web_ui_shared_chat_sse_and_token_generation(web_bot: AgyTelegramBot, tmp_path: Path, monkeypatch) -> None:
+    proj_dir = tmp_path / "demoapp"
+    proj_dir.mkdir()
+    web_bot.session_manager.create_project(100, "demoapp", str(proj_dir))
+
+    # Also verify auto-generated 0600 token file & auth=none mode
+    tok_file = tmp_path / "auto_tok.txt"
+    srv_auto = WebUIServer(bot=web_bot, bind_host="127.0.0.1", port=0, token="", token_file=tok_file)
+    assert srv_auto.auth_enabled is True and len(srv_auto.auth_token) > 10
+    assert stat.S_IMODE(os.stat(tok_file).st_mode) == 0o600
+
+    srv_open = WebUIServer(bot=web_bot, bind_host="127.0.0.1", port=0, token="none", token_file=tmp_path / "unused.txt")
+    assert srv_open.auth_enabled is False
+
+    async def mock_stream(self, prompt, **kwargs):
+        yield AgyEvent(type="init", conversation_id="conv-shared-web-123")
+        yield AgyEvent(type="tool", tool_name="view_file", tool_state="ACTIVE", tool_info={"AbsolutePath": "/tmp/a.py"})
+        yield AgyEvent(type="text_delta", text_delta="Hello from Web SSE")
+        yield AgyEvent(
+            type="result",
+            response="Hello from Web SSE\n\n[AGY_VOICE lang=\"en\"]\nSpoken.\n[END_AGY_VOICE]",
+            duration_seconds=1.2,
+            usage={"total_tokens": 42},
+        )
+
+    monkeypatch.setattr(AgyBridge, "run_streaming", mock_stream)
+
+    port = await web_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            # Login via POST /api/auth
+            async with client.post(f"{base_url}/api/auth", json={"token": "test-secret-token"}) as resp:
+                assert resp.status == 200
+
+            # Stream SSE chat turn
+            async with client.post(
+                f"{base_url}/api/chat/send",
+                json={"project": "demoapp", "prompt": "Say hello"},
+            ) as resp:
+                assert resp.status == 200
+                raw_sse = await resp.text()
+
+            events = []
+            for block in raw_sse.strip().split("\n\n"):
+                for line in block.splitlines():
+                    if line.startswith("data: "):
+                        events.append(json.loads(line[6:]))
+
+            types = [e["type"] for e in events]
+            assert "init" in types
+            assert "tool" in types
+            assert "text_delta" in types
+            assert "done" in types
+            done_ev = [e for e in events if e["type"] == "done"][0]
+            assert done_ev["text"] == "Hello from Web SSE"
+
+            # Shared SessionManager now holds conversation_id from Web turn
+            sess = web_bot.session_manager.get_session(100)
+            assert sess.projects["demoapp"]["conversation_id"] == "conv-shared-web-123"
+            assert web_bot.session_manager.is_busy(100) is False
+
+            # Shared transcript endpoint shows both user & assistant messages
+            async with client.get(f"{base_url}/api/chat/history?project=demoapp") as resp:
+                hist = await resp.json()
+                assert len(hist["messages"]) == 2
+                assert hist["messages"][0]["text"] == "Say hello"
+                assert hist["messages"][1]["text"] == "Hello from Web SSE"
+    finally:
+        await web_bot.web_ui.stop()

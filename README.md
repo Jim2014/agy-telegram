@@ -134,12 +134,13 @@ sequenceDiagram
 - **Multi-Project & Per-Project Permission Isolation**: Manage separate workspaces (`/new`, `/open`, `/projects`, `/delete`, `/reset`), each with its own directory path, `conversation_id`, isolated `permission_preset`, token/duration stats, and pinned status banner (`/pin`).
 - **Proactive Cron & Heartbeat Scheduler (`/schedule`, `/heartbeat`)**: Schedule recurring interval (`30m`, `6h`) or 5-field cron tasks and quiet workspace heartbeats (`HEARTBEAT_OK` suppression) backed by persistent `0600` job stores (`runtime/schedules.json`).
 - **Project Control Plane, Local Bus (`agy-bus`) & System Digest (`/board`, `/digest`)**: Tracks all registered projects in an isolated-by-default SQLite store (`runtime/control_plane.db`), exposes a zero-port `0600` Unix domain socket (`runtime/bus.sock`) with a pure-stdlib `agy-bus` CLI so projects can report heartbeats, send notifications, and self-manage schedules within guardrails (`min_interval=300s`, `max_schedules=5`, `rate_limit=20/hr`), exports a mobile HTML Control Board with 1-tap copyable commands (`/board`), installs self-documenting `.agents/rules/agy-bus.md` rules (`/board init`, `/new --init`), and generates zero-token system digests (`/digest`).
+- **Optional Parallel Mobile Web UI (`/web`, `WEB_UI_ENABLED=true`)**: Serves an interactive, mobile-first dark/light SPA over LAN or Tailscale (`aiohttp` + SSE streaming) sharing live state (`ControlPlaneDB`, `TaskScheduler`, `SessionManager`, `AgyBridge`, `runtime/artifacts/`) with Telegram — while Telegram delivers clickable deep links (`Open Control Board`, `Open Chat`, `View in Browser`) directly to the Web Cockpit. Disabled by default (`WEB_UI_ENABLED=false`) for zero extra listening ports.
 - **Dynamic Model & Effort Controls**: Auto-discovers available models from `agy models` via `/model` (with refresh) and adjusts reasoning depth via `/effort` (`low` / `medium` / `high`).
 - **Rich Mobile-First Output**: Converts Markdown to Telegram HTML and renders code/diffs/CSVs/directory trees as standalone mobile-friendly HTML documents sent directly in Telegram (`/file -h`, `/dir`, `/export`, `/html`, `[AGY_FILE]`) — zero open local HTTP ports needed.
 - **Voice Interaction (Offline STT + Bilingual TTS)**: Transcribes Telegram voice messages offline via `faster-whisper` and generates spoken audio summaries (`[AGY_VOICE]`) with on-demand playback buttons or auto-send (`/voice`).
 - **One-Tap Setup & Hardened Access Control**: Interactive `./setup.sh` wizard with live token verification and automatic Chat ID detection, **deny-by-default** authorization with **DM pairing** (`gateway.pairing`), bot-token log redaction, crash watchdog (`watchdog.sh`), and macOS LaunchAgent autostart.
 - **Cross-Project Multi-Agent Mesh (`AGY_IPC`)**: Dispatches tasks across registered project directories with cycle detection, `max_hops` limits (`IPC_MAX_HOPS`), UUID `trace_id` propagation, pinned expandable progress cards, and structured audit/span logs (`runtime/ipc.log`, `runtime/traces.jsonl`).
-- **Automated Test Suite**: **223 tests** covering unit logic, SQLite Control Plane & rule injection, Unix socket bus & pure-stdlib `agy-bus` CLI, HTML Control Board & zero-token digest, scheduler cron/heartbeats, Telegram API resilience & 429 backoff, 16 MiB stream buffering & HTML masking, persistent same-LAN media streaming & new-window video playback cards, rotating logs, protocol extraction, onboarding setup, DM pairing, deferred restarts, CLI script safety, and live `agy` CLI smoke testing (see [ROADMAP.md](ROADMAP.md)).
+- **Automated Test Suite**: **227 tests** covering unit logic, SQLite Control Plane & rule injection, Unix socket bus & pure-stdlib `agy-bus` CLI, HTML Control Board & zero-token digest, Parallel Web UI (cookie/Bearer auth, REST board/schedules, SSE shared chat, report serving & Telegram deep links), scheduler cron/heartbeats, Telegram API resilience & 429 backoff, 16 MiB stream buffering & HTML masking, persistent same-LAN media streaming & new-window video playback cards, rotating logs, protocol extraction, onboarding setup, DM pairing, deferred restarts, CLI script safety, and live `agy` CLI smoke testing (see [ROADMAP.md](ROADMAP.md)).
 
 ---
 
@@ -517,6 +518,7 @@ Each Python module is single-purpose and supports standalone CLI verification:
 - `gateway/bus_server.py`: Async `0600` Unix domain socket RPC server (`runtime/bus.sock`) enforcing project isolation, rate limits, and self-scheduling guardrails.
 - `gateway/bus_cli.py` & `./agy-bus`: Pure-stdlib CLI (`ping`, `whoami`, `status`, `heartbeat`, `notify`, `schedule`) symlinked to `~/.local/bin/agy-bus`.
 - `gateway/board_renderer.py`: Mobile-first standalone HTML Control Board generator (with 1-tap copy commands) and zero-token System Digest formatter.
+- `gateway/web_ui.py` & `gateway/web_ui_template.py`: Opt-in (`WEB_UI_ENABLED=true`) parallel `aiohttp` + SSE mobile Web Cockpit sharing `ControlPlaneDB`, `TaskScheduler`, `SessionManager`, `AgyBridge`, and `runtime/artifacts/` with Telegram, secured by persistent `0600` token / `HttpOnly` cookie auth and accessible via LAN or Tailscale.
 - `gateway/voice_tts.py` (`python -m gateway.voice_tts`): Dynamic bilingual TTS synthesis (`edge-tts` + offline fallback) and OGG Opus conversion.
 - `gateway/telegram_client.py` (`python -m gateway.telegram_client`): Async Telegram Bot API client with retries, HTML fallback, multipart uploads, and polling error propagation for backoff.
 - `gateway/bot.py`: Core orchestrator with per-chat locking, 409 conflict backoff, streaming progress updates, steering rotation, and exports.
@@ -539,7 +541,7 @@ conda run -n agy-telegram pytest -v
 ./venv/bin/pytest -v
 ```
 
-Test coverage (**224 tests** across 21 test modules):
+Test coverage (**227 tests** across 22 test modules):
 - `tests/test_config.py`: Configuration loading, token validation, deny-by-default chat whitelist, default runtime paths, busy/scheduler/LAN media config, and system prompt overrides.
 - `tests/test_pairing.py`: DM pairing code lifecycle, expiration, atomic `0600` persistence, revocation, and CLI commands.
 - `tests/test_setup_helper.py`: Telegram `getMe` verification, `getUpdates` Chat ID auto-detection, `.env` rendering/permissions (`0600`), and interactive onboarding flow.
@@ -557,6 +559,7 @@ Test coverage (**224 tests** across 21 test modules):
 - `tests/test_control_plane.py`: SQLite Control Plane registration, cwd matching, session sync preservation, event/run aggregation, and `.agents/rules/agy-bus.md` installation.
 - `tests/test_bus_server_and_cli.py`: Local `0600` Unix socket RPC roundtrips, pure-stdlib `agy-bus` CLI execution, rate limits, cross-project schedule isolation, and minimum-interval guardrails.
 - `tests/test_board_and_digest.py`: XSS-safe HTML Control Board generation, `/new --init`, `/board pause|stop|role`, and zero-token `/digest` scheduling/execution.
+- `tests/test_web_ui.py`: Parallel Web UI cookie/token auth, REST project & schedule controls, shared SSE chat streaming, safe `/reports/` serving, and Telegram deep-link generation.
 - `tests/test_transcriber.py`: `faster-whisper` singleton caching and async audio transcription.
 - `tests/test_voice_tts.py`: Bilingual TTS synthesis and OGG Opus output.
 - `tests/test_restart_script.py`: `restart.sh` `--help`, `--status` alias, and unknown-flag rejection checks.

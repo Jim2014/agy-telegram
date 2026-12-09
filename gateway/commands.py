@@ -70,6 +70,7 @@ async def handle_cmd_help(bot: Any, chat_id: int, edit_message_id: Optional[int]
         "• <code>/busy</code> — Set busy input policy (<code>steer</code> | <code>queue</code> | <code>clear</code>)\n"
         "• <code>/schedule</code> / <code>/heartbeat</code> — Manage recurring cron &amp; heartbeat tasks\n"
         "• <code>/board</code> — Control board, project lifecycle &amp; bus rule installer\n"
+        "• <code>/web</code> — Open parallel live Web UI (Board, Chat, Schedules, Reports)\n"
         "• <code>/digest</code> — System-wide summary report &amp; scheduled daily digest\n"
         "• <code>/logs</code> / <code>/traces</code> — Inspect recent error logs &amp; structured execution traces\n"
         "• <code>/steer &lt;text&gt;</code> — Steer/guide currently running agy prompt\n"
@@ -1916,6 +1917,11 @@ async def handle_cmd_board(
     if len(projects) > 10:
         lines.append(f"<i>...and {len(projects) - 10} more in the attached HTML board.</i>")
 
+    if hasattr(bot, "get_web_ui_link"):
+        web_link = bot.get_web_ui_link(fragment="/board", label="Open Live Web Control Board")
+        if web_link:
+            lines.append(web_link.lstrip("\n"))
+
     summary_text = "\n".join(lines)
     markup = build_board_keyboard(projects)
 
@@ -2037,6 +2043,8 @@ async def handle_cmd_digest(bot: Any, chat_id: int, arg: str = "") -> None:
     tasks = bot.scheduler.list_tasks(chat_id=chat_id) if hasattr(bot, "scheduler") else []
     digest_data = bot.control_plane.build_digest_data(window_hours=window_hours, scheduled_tasks=tasks)
     msg = format_digest_telegram_html(digest_data)
+    if hasattr(bot, "get_web_ui_link"):
+        msg += bot.get_web_ui_link(fragment="/schedules", label="Open Schedules & Digest in Web UI")
     bot.control_plane.record_event(
         event_type="digest",
         source_project="__system__",
@@ -2047,6 +2055,42 @@ async def handle_cmd_digest(bot: Any, chat_id: int, arg: str = "") -> None:
         delivered=True,
     )
     await bot._safe_send_message(chat_id=chat_id, text=msg)
+
+
+async def handle_cmd_web(bot: Any, chat_id: int) -> None:
+    """Display live parallel Web UI URLs with auto-auth links or setup instructions."""
+    web_ui = getattr(bot, "web_ui", None)
+    if web_ui is None or not getattr(web_ui, "is_running", False):
+        await bot._safe_send_message(
+            chat_id=chat_id,
+            text=(
+                "🌐 <b>Parallel Web UI is currently disabled.</b>\n\n"
+                "To enable it, add the following to your <code>.env</code> and restart:\n"
+                "<code>WEB_UI_ENABLED=true</code>\n"
+                "<code>WEB_UI_PORT=8765</code>\n"
+                "<code>WEB_UI_PUBLIC_HOST=tailscale</code> <i>(or leave blank for local LAN IP)</i>"
+            ),
+        )
+        return
+
+    session = bot.session_manager.get_session(chat_id)
+    active_proj = session.active_project or "default"
+    board_url = web_ui.build_url(path="/", fragment="/board")
+    chat_url = web_ui.build_url(path="/", fragment=f"/chat/{active_proj}")
+    sched_url = web_ui.build_url(path="/", fragment="/schedules")
+    rep_url = web_ui.build_url(path="/", fragment="/reports")
+
+    lines = [
+        "🌐 <b>agy-telegram Parallel Web Cockpit</b>",
+        f"• <b>Host:</b> <code>{escape_html(web_ui.resolve_public_host())}:{web_ui.port}</code>",
+        f"• <b>Auth:</b> <code>{'Token-protected (cookie session)' if web_ui.auth_enabled else 'Disabled'}</code>\n",
+        f"• 🎛️ <a href=\"{escape_html(board_url or '')}\">Open Control Board</a>",
+        f"• 💬 <a href=\"{escape_html(chat_url or '')}\">Open Shared Chat ({escape_html(active_proj)})</a>",
+        f"• ⏰ <a href=\"{escape_html(sched_url or '')}\">Open Schedules &amp; Digest</a>",
+        f"• 📄 <a href=\"{escape_html(rep_url or '')}\">Open Reports &amp; Logs</a>",
+        "\n<i>Links sign you in automatically via cookie and share live data with Telegram.</i>",
+    ]
+    await bot._safe_send_message(chat_id=chat_id, text="\n".join(lines))
 
 
 if __name__ == "__main__":

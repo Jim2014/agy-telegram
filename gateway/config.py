@@ -153,6 +153,12 @@ class Config:
     lan_media_store_file: str = "runtime/lan_media_tokens.json"
     lan_file_base_url: str = ""
     lan_file_root_dir: str = ""
+    web_ui_enabled: bool = False
+    web_ui_port: int = 8765
+    web_ui_bind: str = "0.0.0.0"
+    web_ui_public_host: str = ""
+    web_ui_token: str = ""
+    web_ui_token_file: str = "runtime/web_ui_token.txt"
 
     @classmethod
     def load(cls, env_path: str | Path | None = None) -> Config:
@@ -293,6 +299,20 @@ class Config:
         lan_file_base_url = os.getenv("LAN_FILE_BASE_URL", "").strip().rstrip("/")
         lan_file_root_dir = os.getenv("LAN_FILE_ROOT_DIR", "").strip()
 
+        # Optional parallel Web UI server (disabled by default for zero extra listening ports)
+        web_ui_enabled = os.getenv("WEB_UI_ENABLED", "false").strip().lower() in ("true", "1", "yes")
+        try:
+            web_ui_port = max(0, int(os.getenv("WEB_UI_PORT", "8765")))
+        except ValueError:
+            web_ui_port = 8765
+        web_ui_bind = os.getenv("WEB_UI_BIND", "0.0.0.0").strip() or "0.0.0.0"
+        web_ui_public_host = os.getenv("WEB_UI_PUBLIC_HOST", "").strip()
+        web_ui_token = os.getenv("WEB_UI_TOKEN", "").strip()
+        web_ui_token_file = (
+            os.getenv("WEB_UI_TOKEN_FILE", "runtime/web_ui_token.txt").strip()
+            or "runtime/web_ui_token.txt"
+        )
+
         return cls(
             bot_token=bot_token,
             allowed_chat_ids=allowed_chat_ids,
@@ -335,6 +355,12 @@ class Config:
             lan_media_store_file=lan_media_store_file,
             lan_file_base_url=lan_file_base_url,
             lan_file_root_dir=lan_file_root_dir,
+            web_ui_enabled=web_ui_enabled,
+            web_ui_port=web_ui_port,
+            web_ui_bind=web_ui_bind,
+            web_ui_public_host=web_ui_public_host,
+            web_ui_token=web_ui_token,
+            web_ui_token_file=web_ui_token_file,
         )
 
     def is_token_valid(self) -> bool:

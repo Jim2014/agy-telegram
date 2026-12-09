@@ -48,6 +48,7 @@ from gateway.commands import (
     handle_cmd_stop as cmd_handle_stop,
     handle_cmd_usage as cmd_handle_usage,
     handle_cmd_voice as cmd_handle_voice,
+    handle_cmd_web as cmd_handle_web,
 )
 from gateway.config import COMPACT_TURN_REMINDER, Config
 from gateway.control_plane import ControlPlaneDB
@@ -109,6 +110,7 @@ from gateway.ui_keyboards import (
     build_voice_play_button,
 )
 from gateway.voice_tts import synthesize_voice_ogg
+from gateway.web_ui import WebUIServer
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +166,31 @@ class AgyTelegramBot:
             default_max_schedules=int(getattr(config, "bus_max_schedules_per_project", 5)),
             default_rate_limit=int(getattr(config, "bus_rate_limit_per_hour", 20)),
         )
+        web_tok_file = getattr(config, "web_ui_token_file", "runtime/web_ui_token.txt")
+        if web_tok_file == "runtime/web_ui_token.txt" and self._runtime_dir != Path("runtime"):
+            web_tok_file = str(self._runtime_dir / "web_ui_token.txt")
+        self.web_ui = WebUIServer(
+            bot=self,
+            bind_host=getattr(config, "web_ui_bind", "0.0.0.0"),
+            port=int(getattr(config, "web_ui_port", 8765)),
+            public_host=getattr(config, "web_ui_public_host", ""),
+            token=getattr(config, "web_ui_token", ""),
+            token_file=web_tok_file,
+        )
+
+    def get_web_ui_link(
+        self,
+        fragment: str = "",
+        path: str = "/",
+        label: str = "Open in Web UI",
+    ) -> str:
+        """Return a clickable HTML anchor to the live Web UI when running, else empty string."""
+        if not getattr(self.web_ui, "is_running", False):
+            return ""
+        url = self.web_ui.build_url(path=path, fragment=fragment, include_token=True)
+        if not url:
+            return ""
+        return f'\n🌐 <a href="{escape_html(url)}">{escape_html(label)}</a>'
 
     def _default_chat_id_provider(self) -> Optional[int]:
         """Return default Telegram chat_id from config whitelist or active sessions."""
@@ -206,7 +233,7 @@ class AgyTelegramBot:
         if title:
             header += f" <b>{escape_html(title)}</b>"
         body = format_final_result(message, project_name=project)
-        full_msg = f"{header}\n\n{body}"
+        full_msg = f"{header}\n\n{body}{self.get_web_ui_link(fragment=f'/chat/{project}', label=f'Open {project} in Web UI')}"
         markup = build_bus_notify_keyboard(project)
         chunks = split_text_chunks(full_msg, chunk_size=4000)
         for idx, chunk in enumerate(chunks):
@@ -236,6 +263,7 @@ class AgyTelegramBot:
             f"• <b>Task ID:</b> <code>{escape_html(task.task_id)}</code> ({escape_html(task.kind)})\n"
             f"• <b>Schedule:</b> <code>{escape_html(task.schedule)}</code>\n"
             f"• <b>Prompt:</b> <i>{escape_html(prompt_prev)}</i>"
+            f"{self.get_web_ui_link(fragment='/schedules', label='Manage Schedules in Web UI')}"
         )
         await self._safe_send_message(
             chat_id=chat_id,
@@ -554,6 +582,7 @@ class AgyTelegramBot:
                         f"• Started: <code>{started_str}</code>\n"
                         f"• Active project: <code>{escape_html(str(proj))}</code>\n"
                         f"• {n} project(s) saved — use <code>/status</code> or <code>/open</code> to resume."
+                        f"{self.get_web_ui_link(fragment='/board', label='Open Web Control Board')}"
                     ),
                 )
                 await self.update_pinned_banner(chat_id)
@@ -592,6 +621,12 @@ class AgyTelegramBot:
                 logger.info("Same-LAN media server listening on %s:%d", self.lan_media.bind_host, bound_port)
             except OSError as e:
                 logger.warning("Failed to start same-LAN media server on port %s: %s", getattr(self.config, "lan_media_port", 8766), e)
+
+        if getattr(self.config, "web_ui_enabled", False):
+            try:
+                await self.web_ui.start()
+            except OSError as e:
+                logger.warning("Failed to start parallel Web UI on port %s: %s", getattr(self.config, "web_ui_port", 8765), e)
 
         if getattr(self.config, "scheduler_enabled", True):
             self.scheduler.start(self._execute_scheduled_task)
@@ -644,6 +679,7 @@ class AgyTelegramBot:
                     logger.warning("Error fetching Telegram updates (attempt %d): %s. Retrying in %ds...", consecutive_errors, e, wait_time)
                     await asyncio.sleep(wait_time)
         finally:
+            await self.web_ui.stop()
             await self.bus_server.stop()
             await self.scheduler.stop()
             self.lan_media.stop()
@@ -651,6 +687,7 @@ class AgyTelegramBot:
     async def stop(self) -> None:
         """Gracefully stop the bot runner and interrupt active agy processes."""
         self.running = False
+        await self.web_ui.stop()
         await self.bus_server.stop()
         await self.scheduler.stop()
         self.lan_media.stop()
@@ -865,6 +902,8 @@ class AgyTelegramBot:
             await self.handle_cmd_schedule(chat_id, arg, default_kind=default_kind)
         elif canonical_cmd == "board":
             await self.handle_cmd_board(chat_id, arg)
+        elif canonical_cmd == "web":
+            await self.handle_cmd_web(chat_id)
         elif canonical_cmd == "digest":
             await self.handle_cmd_digest(chat_id, arg)
         elif canonical_cmd == "logs":
@@ -904,6 +943,9 @@ class AgyTelegramBot:
         edit_message_id: Optional[int] = None,
     ) -> None:
         await cmd_handle_board(self, chat_id, arg, edit_message_id=edit_message_id)
+
+    async def handle_cmd_web(self, chat_id: int) -> None:
+        await cmd_handle_web(self, chat_id)
 
     async def handle_cmd_digest(
         self,
@@ -1546,6 +1588,7 @@ class AgyTelegramBot:
             self.active_reply_to_ids[chat_id] = reply_to_id
 
         active_proj = session.active_project or "default"
+        self.web_ui.record_chat_message(active_proj, "user", prompt, source="telegram")
         effective_model = session.model or self.config.default_model or None
         effective_effort = session.effort or self.config.default_effort or None
         effective_permission_preset = session.get_permission_preset(
@@ -1912,6 +1955,9 @@ class AgyTelegramBot:
                     actions_markup = {"inline_keyboard": []}
                 actions_markup["inline_keyboard"].insert(0, [voice_btn])
 
+            if clean_text:
+                self.web_ui.record_chat_message(active_proj, "assistant", clean_text, source="telegram")
+
             final_formatted = format_final_result(
                 response_text=clean_text,
                 duration_seconds=turn_duration,
@@ -2013,6 +2059,12 @@ class AgyTelegramBot:
                         "\n<i>Open HTML for same-LAN playback, or download directly via Telegram:</i>\n"
                         f"<code>/file {escape_html(file_cmd_arg)}</code>"
                     )
+                if getattr(self.web_ui, "is_running", False) and str(af.filename).lower().endswith((".html", ".htm")):
+                    safe_rep_name = Path(af.filename).name
+                    art_dir = self._runtime_dir / "artifacts"
+                    art_dir.mkdir(parents=True, exist_ok=True)
+                    (art_dir / safe_rep_name).write_text(html_data, encoding="utf-8")
+                    caption += self.get_web_ui_link(path=f"/reports/{safe_rep_name}", label="View in Browser")
 
                 await self._safe_send_document(
                     chat_id=chat_id,
@@ -2027,11 +2079,18 @@ class AgyTelegramBot:
             if auto_export_content:
                 await self._safe_send_chat_action(chat_id, "upload_document")
                 doc_kb = _build_doc_reply_markup()
+                auto_caption = f"📄 <b>{escape_html(auto_export_title)}</b>"
+                if getattr(self.web_ui, "is_running", False) and str(auto_export_name).lower().endswith((".html", ".htm")):
+                    safe_auto_name = Path(auto_export_name).name
+                    art_dir = self._runtime_dir / "artifacts"
+                    art_dir.mkdir(parents=True, exist_ok=True)
+                    (art_dir / safe_auto_name).write_text(auto_export_content, encoding="utf-8")
+                    auto_caption += self.get_web_ui_link(path=f"/reports/{safe_auto_name}", label="View in Browser")
                 await self._safe_send_document(
                     chat_id=chat_id,
                     document_content=auto_export_content,
                     filename=auto_export_name,
-                    caption=f"📄 <b>{escape_html(auto_export_title)}</b>",
+                    caption=auto_caption,
                     reply_to_message_id=target_reply_id,
                     reply_markup=doc_kb,
                 )
@@ -2166,6 +2225,7 @@ class AgyTelegramBot:
                 delivered=True,
             )
             self.scheduler.mark_executed(task.task_id, status="SUCCESS")
+            msg += self.get_web_ui_link(fragment="/schedules", label="Open Schedules & Digest in Web UI")
             for chunk in split_text_chunks(msg, chunk_size=4000):
                 await self._safe_send_message(chat_id=task.chat_id, text=chunk)
             return
@@ -2311,7 +2371,7 @@ class AgyTelegramBot:
             header = f"⏰ <b>[Scheduled · {escape_html(proj_name)}]</b> <code>{escape_html(task.task_id)}</code>\n\n"
             body_txt = format_final_result(clean_text or "Completed.", duration_seconds=dur_ms / 1000.0, project_name=proj_name)
 
-        full_msg = header + body_txt
+        full_msg = header + body_txt + self.get_web_ui_link(fragment=f"/chat/{proj_name}", label=f"Open {proj_name} in Web UI")
         for chunk in split_text_chunks(full_msg, chunk_size=4000):
             await self._safe_send_message(chat_id=task.chat_id, text=chunk)
 
