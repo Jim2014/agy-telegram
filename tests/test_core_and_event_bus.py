@@ -168,3 +168,22 @@ async def test_core_turn_sync_and_global_events_sse(tmp_path: Path, monkeypatch)
         assert msgs[1]["content"] == "Sync answer from core"
     finally:
         await bot.web_ui.stop()
+
+
+def test_config_load_parses_link_only_privacy_mode(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "BOT_TOKEN=123456789:ABCdefGHIjklMNOpqrsTUVwxyz\n"
+        "TELEGRAM_SYNC_WEB_TURNS=privacy\n",
+        encoding="utf-8",
+    )
+    cfg = Config.load(env_path=env_file)
+    assert cfg.telegram_sync_web_turns == "link_only"
+
+    env_file.write_text(
+        "BOT_TOKEN=123456789:ABCdefGHIjklMNOpqrsTUVwxyz\n"
+        "TELEGRAM_SYNC_WEB_TURNS=link_only\n",
+        encoding="utf-8",
+    )
+    cfg2 = Config.load(env_path=env_file)
+    assert cfg2.telegram_sync_web_turns == "link_only"

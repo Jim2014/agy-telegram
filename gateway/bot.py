@@ -199,7 +199,7 @@ class AgyTelegramBot:
         """Handle EventBus notifications for Web-to-Telegram synchronization."""
         if event.get("type") != "turn.done" or event.get("source") != "web":
             return
-        sync_mode = str(getattr(self.config, "telegram_sync_web_turns", "summary") or "summary").strip().lower()
+        sync_mode = self.core.get_telegram_sync_mode()
         if sync_mode == "off":
             return
         chat_id = int(event.get("chat_id") or 0) or (self._default_chat_id_provider() or 0)
@@ -214,26 +214,30 @@ class AgyTelegramBot:
         if not reply_text:
             return
 
-        prompt_prev = user_prompt.replace("\n", " ")[:120]
-        if len(user_prompt) > 120:
-            prompt_prev += "..."
-        link = self.get_web_ui_link(fragment=f"/chat/{proj}", label=f"Open {proj} in Web UI")
-
-        if sync_mode == "full":
-            header = f"🌐 <b>[Web · {escape_html(proj)}]</b>"
-            if prompt_prev:
-                header += f"\n<i>Prompt: {escape_html(prompt_prev)}</i>"
-            body = format_final_result(reply_text, duration_seconds=dur_sec, project_name=proj)
-            full_msg = f"{header}\n\n{body}{link}"
+        if sync_mode == "link_only":
+            priv_link = self.get_web_ui_link(fragment=f"/chat/{proj}", label="Open in Web UI")
+            full_msg = f"🔒 <b>[Web UI · Private Reply]</b> <i>({dur_sec:.1f}s)</i>{priv_link}"
         else:
-            clean_prev = reply_text.strip()
-            if len(clean_prev) > 360:
-                clean_prev = clean_prev[:357] + "..."
-            lines = [f"🌐 <b>[Web Turn · {escape_html(proj)}]</b> <i>({dur_sec:.1f}s)</i>"]
-            if prompt_prev:
-                lines.append(f"• <b>Prompt:</b> <i>{escape_html(prompt_prev)}</i>")
-            lines.append(f"\n{escape_html(clean_prev)}")
-            full_msg = "\n".join(lines) + link
+            prompt_prev = user_prompt.replace("\n", " ")[:120]
+            if len(user_prompt) > 120:
+                prompt_prev += "..."
+            link = self.get_web_ui_link(fragment=f"/chat/{proj}", label=f"Open {proj} in Web UI")
+
+            if sync_mode == "full":
+                header = f"🌐 <b>[Web · {escape_html(proj)}]</b>"
+                if prompt_prev:
+                    header += f"\n<i>Prompt: {escape_html(prompt_prev)}</i>"
+                body = format_final_result(reply_text, duration_seconds=dur_sec, project_name=proj)
+                full_msg = f"{header}\n\n{body}{link}"
+            else:
+                clean_prev = reply_text.strip()
+                if len(clean_prev) > 360:
+                    clean_prev = clean_prev[:357] + "..."
+                lines = [f"🌐 <b>[Web Turn · {escape_html(proj)}]</b> <i>({dur_sec:.1f}s)</i>"]
+                if prompt_prev:
+                    lines.append(f"• <b>Prompt:</b> <i>{escape_html(prompt_prev)}</i>")
+                lines.append(f"\n{escape_html(clean_prev)}")
+                full_msg = "\n".join(lines) + link
 
         for chunk in split_text_chunks(full_msg, chunk_size=4000):
             await self._safe_send_message(chat_id=chat_id, text=chunk)

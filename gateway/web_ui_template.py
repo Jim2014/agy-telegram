@@ -183,6 +183,17 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }}
     .btn.primary {{ background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }}
     .btn.danger {{ border-color: #ef4444; color: #ef4444; }}
+    .btn.privacy-on {{ background: var(--ok-bg); border-color: var(--ok-fg); color: var(--ok-fg); }}
+    .privacy-banner {{
+      display: none;
+      margin-top: 8px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: var(--ok-bg);
+      color: var(--ok-fg);
+      font-size: 12px;
+      font-weight: 600;
+    }}
     .btn:disabled {{ opacity: 0.5; cursor: not-allowed; }}
     .section-head {{
       display: flex;
@@ -312,6 +323,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     <div class="topbar-head">
       <div class="brand">🌐 agy-telegram <span class="muted" style="font-weight:400;font-size:12px;">Web Cockpit</span></div>
       <div style="display:flex;align-items:center;gap:6px;">
+        <button type="button" class="btn" id="btn-privacy-toggle" title="Toggle Privacy Mode (Telegram receives URL only)">🔓 Summary</button>
         <span id="global-busy-pill" class="status-pill">Idle</span>
         <button type="button" class="btn" id="btn-refresh-all">🔄</button>
       </div>
@@ -351,7 +363,17 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             <label class="muted" style="font-size:11px;">Session Info</label>
             <div id="chat-session-meta" class="mono" style="padding:8px 0;">-</div>
           </div>
+          <div>
+            <label class="muted" style="font-size:11px;">Telegram Sync</label>
+            <select id="chat-sync-mode">
+              <option value="summary">Summary + Link</option>
+              <option value="link_only">🔒 Privacy Mode (URL only)</option>
+              <option value="full">Full Reply</option>
+              <option value="off">Off (Web only)</option>
+            </select>
+          </div>
         </div>
+        <div id="chat-privacy-banner" class="privacy-banner">🔒 Privacy Mode ON — Telegram receives URL only (no prompt or summary leaves Tailscale/LAN).</div>
       </div>
       <div id="chat-messages" class="chat-box"></div>
       <div class="card">
@@ -580,6 +602,28 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       const pill = document.getElementById("global-busy-pill");
       pill.textContent = res.busy ? "Busy" : "Idle";
       pill.classList.toggle("busy", !!res.busy);
+
+      const syncMode = res.telegram_sync_mode || "summary";
+      const isPrivacy = !!res.privacy_mode || syncMode === "link_only";
+      const privBtn = document.getElementById("btn-privacy-toggle");
+      if (privBtn) {{
+        const modeLabels = {{
+          link_only: "🔒 Privacy",
+          summary: "🔓 Summary",
+          full: "📢 Full",
+          off: "🔕 Off",
+        }};
+        privBtn.textContent = modeLabels[syncMode] || "🔓 Summary";
+        privBtn.classList.toggle("privacy-on", isPrivacy);
+      }}
+      const syncSel = document.getElementById("chat-sync-mode");
+      if (syncSel) {{
+        syncSel.value = syncMode;
+      }}
+      const privBanner = document.getElementById("chat-privacy-banner");
+      if (privBanner) {{
+        privBanner.style.display = isPrivacy ? "block" : "none";
+      }}
 
       const projects = res.projects || [];
       const schedules = res.schedules || [];
@@ -962,6 +1006,35 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     document.getElementById("chat-project-select").addEventListener("change", (e) => {{
       setHashRoute("chat", e.target.value);
     }});
+
+    async function updateTelegramSyncMode(payload, successMsg) {{
+      try {{
+        await apiFetch("/api/settings/telegram-sync", {{
+          method: "POST",
+          body: JSON.stringify(payload),
+        }});
+        toast(successMsg);
+        await refreshState();
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }}
+    }}
+
+    document.getElementById("btn-privacy-toggle").addEventListener("click", () => {{
+      const nextPrivacy = !(state.data && state.data.privacy_mode);
+      updateTelegramSyncMode(
+        {{ privacy_mode: nextPrivacy }},
+        nextPrivacy ? "Privacy Mode ON (Telegram receives URL only)" : "Privacy Mode OFF"
+      );
+    }});
+
+    document.getElementById("chat-sync-mode").addEventListener("change", (e) => {{
+      const val = e.target.value;
+      updateTelegramSyncMode(
+        {{ mode: val }},
+        "Telegram sync: " + val
+      );
+    }});
     document.getElementById("btn-chat-send").addEventListener("click", sendChatPrompt);
     document.getElementById("chat-input").addEventListener("keydown", (e) => {{
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {{
@@ -1044,7 +1117,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           try {{
             const ev = JSON.parse(msg.data);
             if (!ev || ev.type === "connected") return;
-            if (ev.type === "project.updated" || ev.type === "schedule.updated" || ev.type === "notification") {{
+            if (ev.type === "project.updated" || ev.type === "schedule.updated" || ev.type === "notification" || ev.type === "settings.updated") {{
               refreshState();
             }} else if (
               ev.type === "turn.done" ||

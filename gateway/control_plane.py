@@ -129,9 +129,48 @@ class ControlPlaneDB:
                     ON messages(project, created_at DESC, id DESC);
                 CREATE INDEX IF NOT EXISTS idx_messages_turn
                     ON messages(turn_id);
+
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                );
                 """
             )
         _chmod_0600(self.db_path)
+
+    def get_setting(self, key: str, default: str = "") -> str:
+        """Read a persisted runtime setting from SQLite by key."""
+        clean_key = (key or "").strip()
+        if not clean_key:
+            return default
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key = ?",
+                (clean_key,),
+            ).fetchone()
+            if row is None:
+                return default
+            return str(row["value"])
+
+    def set_setting(self, key: str, value: str) -> None:
+        """Persist a runtime setting to SQLite safely."""
+        clean_key = (key or "").strip()
+        if not clean_key:
+            raise ValueError("Setting key cannot be empty")
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO settings (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at
+                """,
+                (clean_key, str(value), now),
+            )
+            conn.commit()
 
     @staticmethod
     def _row_to_project(row: sqlite3.Row) -> Dict[str, Any]:

@@ -35,6 +35,20 @@ logger = logging.getLogger(__name__)
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
+VALID_TELEGRAM_SYNC_MODES = ("summary", "link_only", "full", "off")
+
+
+def _normalize_sync_mode(mode: str) -> str:
+    """Normalize a Telegram Web-turn sync mode string to its canonical value."""
+    raw = (mode or "").strip().lower()
+    if raw in ("link_only", "link-only", "link", "privacy", "private"):
+        return "link_only"
+    if raw == "all":
+        return "full"
+    if raw in ("none", "disable", "disabled", "false"):
+        return "off"
+    return raw
+
 
 def html_to_plain(text: str) -> str:
     """Strip HTML tags and unescape entities for plain-text SSE tool summaries."""
@@ -93,6 +107,38 @@ class GatewayCore:
         self.default_chat_id_provider = default_chat_id_provider
         self.active_prompt_count: int = 0
         self._active_turn_tasks: Dict[int, asyncio.Task] = {}
+
+    def get_telegram_sync_mode(self) -> str:
+        """Return effective Web-to-Telegram sync mode (runtime SQLite setting overrides config)."""
+        stored = _normalize_sync_mode(self.control_plane.get_setting("telegram_sync_web_turns", ""))
+        if stored in VALID_TELEGRAM_SYNC_MODES:
+            return stored
+        cfg_val = _normalize_sync_mode(str(getattr(self.config, "telegram_sync_web_turns", "summary") or "summary"))
+        return cfg_val if cfg_val in VALID_TELEGRAM_SYNC_MODES else "summary"
+
+    def is_privacy_mode(self) -> bool:
+        """Return True when Web-to-Telegram sync is in link_only Privacy Mode."""
+        return self.get_telegram_sync_mode() == "link_only"
+
+    def set_telegram_sync_mode(self, mode: str, source: str = "web") -> str:
+        """Validate, persist, and broadcast a Web-to-Telegram sync mode change."""
+        norm = _normalize_sync_mode(mode)
+        if norm not in VALID_TELEGRAM_SYNC_MODES:
+            raise ValueError(
+                f"Invalid sync mode '{mode}'. Expected one of: {', '.join(VALID_TELEGRAM_SYNC_MODES)}"
+            )
+        self.control_plane.set_setting("telegram_sync_web_turns", norm)
+        self.event_bus.publish(
+            event_type="settings.updated",
+            project="",
+            chat_id=self.resolve_default_chat_id(),
+            source=source,
+            payload={
+                "telegram_sync_mode": norm,
+                "privacy_mode": norm == "link_only",
+            },
+        )
+        return norm
 
     def get_chat_lock(self, chat_id: int) -> asyncio.Lock:
         """Return per-chat asyncio lock serializing busy checks and turn admission."""

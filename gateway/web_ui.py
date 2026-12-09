@@ -208,6 +208,7 @@ class WebUIServer:
         app.router.add_get("/api/reports", self._handle_reports_list)
         app.router.add_get("/reports/{filename}", self._handle_report_file)
         app.router.add_get("/api/logs", self._handle_logs)
+        app.router.add_post("/api/settings/telegram-sync", self._handle_set_telegram_sync)
         return app
 
     async def start(self) -> int:
@@ -367,6 +368,8 @@ class WebUIServer:
             "model": (session.model if session else None) or getattr(self.bot.config, "default_model", ""),
             "effort": (session.effort if session else None) or getattr(self.bot.config, "default_effort", ""),
             "busy": bool(session.is_busy) if session else False,
+            "telegram_sync_mode": self.bot.core.get_telegram_sync_mode(),
+            "privacy_mode": self.bot.core.is_privacy_mode(),
             "projects": projects,
             "schedules": [t.to_dict() for t in tasks],
             "recent_runs": runs,
@@ -699,3 +702,42 @@ class WebUIServer:
         err_lines = _tail(getattr(self.bot.config, "error_log_file", "runtime/errors.log"), 30)
         trace_lines = _tail(getattr(self.bot.config, "traces_file", "runtime/traces.jsonl"), 25)
         return web.json_response({"ok": True, "errors": err_lines, "traces": trace_lines})
+
+    async def _handle_set_telegram_sync(self, request: web.Request) -> web.Response:
+        """Update Web-to-Telegram sync mode / Privacy Mode from Web UI."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"ok": False, "error": "Expected JSON object"}, status=400)
+
+        if "mode" in body and body["mode"] is not None:
+            target_mode = str(body.get("mode") or "").strip().lower()
+        elif "privacy_mode" in body:
+            if bool(body.get("privacy_mode")):
+                target_mode = "link_only"
+            else:
+                cfg_default = str(
+                    getattr(self.bot.config, "telegram_sync_web_turns", "summary") or "summary"
+                ).strip().lower()
+                target_mode = cfg_default if cfg_default not in ("link_only", "") else "summary"
+        else:
+            return web.json_response(
+                {"ok": False, "error": "Provide 'mode' or 'privacy_mode'"},
+                status=400,
+            )
+
+        try:
+            mode = self.bot.core.set_telegram_sync_mode(target_mode, source="web")
+        except ValueError as e:
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
+
+        return web.json_response({
+            "ok": True,
+            "telegram_sync_mode": mode,
+            "privacy_mode": mode == "link_only",
+        })

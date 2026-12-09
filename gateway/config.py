@@ -159,7 +159,7 @@ class Config:
     web_ui_public_host: str = ""
     web_ui_token: str = ""
     web_ui_token_file: str = "runtime/web_ui_token.txt"
-    telegram_sync_web_turns: str = "summary"  # "summary" | "full" | "off"
+    telegram_sync_web_turns: str = "summary"  # "summary" | "link_only" | "full" | "off"
 
     @classmethod
     def load(cls, env_path: str | Path | None = None) -> Config:
@@ -316,6 +316,8 @@ class Config:
         raw_sync_web = os.getenv("TELEGRAM_SYNC_WEB_TURNS", "summary").strip().lower()
         if raw_sync_web in ("full", "all"):
             telegram_sync_web_turns = "full"
+        elif raw_sync_web in ("link_only", "link-only", "link", "privacy", "private"):
+            telegram_sync_web_turns = "link_only"
         elif raw_sync_web in ("off", "none", "disable", "disabled", "false"):
             telegram_sync_web_turns = "off"
         else:

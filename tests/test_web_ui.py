@@ -303,3 +303,106 @@ async def test_web_ui_client_disconnect_mid_turn_completes_and_syncs_telegram(
     finally:
         release.set()
         await web_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_web_ui_privacy_mode_toggle_persists_and_sends_link_only_to_telegram(
+    web_bot: AgyTelegramBot,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    proj_dir = tmp_path / "demoapp"
+    proj_dir.mkdir()
+    web_bot.session_manager.create_project(100, "demoapp", str(proj_dir))
+    web_bot.control_plane.register_project("demoapp", str(proj_dir), chat_id=100)
+
+    async def secret_stream(self, prompt, **kwargs):
+        yield AgyEvent(type="init", conversation_id="conv-privacy-1")
+        yield AgyEvent(type="text_delta", text_delta="Confidential answer XYZ")
+        yield AgyEvent(
+            type="result",
+            response="Confidential answer XYZ",
+            duration_seconds=1.5,
+            usage={"total_tokens": 30},
+        )
+
+    monkeypatch.setattr(AgyBridge, "run_streaming", secret_stream)
+
+    port = await web_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            async with client.post(f"{base_url}/api/auth", json={"token": "test-secret-token"}) as resp:
+                assert resp.status == 200
+
+            # Initial state defaults to summary (Privacy Mode OFF)
+            async with client.get(f"{base_url}/api/state") as resp:
+                assert resp.status == 200
+                st = await resp.json()
+                assert st["privacy_mode"] is False
+                assert st["telegram_sync_mode"] == "summary"
+
+            # Toggle Privacy Mode ON from Web UI
+            async with client.post(
+                f"{base_url}/api/settings/telegram-sync",
+                json={"privacy_mode": True},
+            ) as resp:
+                assert resp.status == 200
+                res = await resp.json()
+                assert res["ok"] is True
+                assert res["privacy_mode"] is True
+                assert res["telegram_sync_mode"] == "link_only"
+
+            assert web_bot.control_plane.get_setting("telegram_sync_web_turns") == "link_only"
+
+            # Run a sensitive Web UI turn
+            async with client.post(
+                f"{base_url}/api/chat/send",
+                json={"project": "demoapp", "prompt": "Top secret salary 999999"},
+            ) as resp:
+                assert resp.status == 200
+                await resp.text()
+            await asyncio.sleep(0.05)
+
+            # Web UI history retains the complete prompt and reply
+            async with client.get(f"{base_url}/api/chat/history?project=demoapp") as resp:
+                hist = await resp.json()
+                assert len(hist["messages"]) == 2
+                assert hist["messages"][0]["text"] == "Top secret salary 999999"
+                assert hist["messages"][1]["text"] == "Confidential answer XYZ"
+
+            # Telegram notification has ONLY the URL link (zero prompt or reply plaintext)
+            assert web_bot.client.send_message.await_count >= 1
+            tg_msg = web_bot.client.send_message.call_args_list[-1][1]["text"]
+            assert "Private Reply" in tg_msg
+            assert "#/chat/demoapp" in tg_msg
+            assert "Top secret" not in tg_msg
+            assert "999999" not in tg_msg
+            assert "Confidential" not in tg_msg
+            assert "XYZ" not in tg_msg
+
+            # Toggle Privacy Mode OFF -> restores summary
+            async with client.post(
+                f"{base_url}/api/settings/telegram-sync",
+                json={"privacy_mode": False},
+            ) as resp:
+                assert resp.status == 200
+                res = await resp.json()
+                assert res["privacy_mode"] is False
+                assert res["telegram_sync_mode"] == "summary"
+
+            # Explicit mode "off" and invalid mode validation
+            async with client.post(
+                f"{base_url}/api/settings/telegram-sync",
+                json={"mode": "off"},
+            ) as resp:
+                assert resp.status == 200
+                assert (await resp.json())["telegram_sync_mode"] == "off"
+
+            async with client.post(
+                f"{base_url}/api/settings/telegram-sync",
+                json={"mode": "bogus_mode"},
+            ) as resp:
+                assert resp.status == 400
+    finally:
+        await web_bot.web_ui.stop()

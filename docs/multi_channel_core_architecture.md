@@ -170,8 +170,9 @@ Web UI User Input   ──► GatewayCore ──► EventBus ──┬──► 
 ```
 
 - **Telegram → Web UI (Lossless Realtime):** Every prompt, tool event, text delta, and final reply initiated from Telegram streams live to any open Web UI tab via `GET /api/events` and persists to `messages`.
-- **Web UI → Telegram (Anti-Spam Sync Policy):** Controlled by `TELEGRAM_SYNC_WEB_TURNS`:
+- **Web UI → Telegram (Anti-Spam & Privacy Sync Policy):** Controlled by `TELEGRAM_SYNC_WEB_TURNS` (with runtime overrides persisted in SQLite `settings` via the Web-UI-only `POST /api/settings/telegram-sync` control):
   - `summary` *(default)*: Upon `turn.done` / `turn.error` where `source == "web"`, Telegram receives **one clean message** containing the user prompt preview, a concise summary of the response, and a clickable `<a href="...">` deep link to view the full rich-text turn in the Web UI. Per-second `turn.delta` drafts are never sent to Telegram.
+  - `link_only` *(Privacy Mode)*: Toggleable exclusively from the Web UI; sends **only** a minimal `🔒 [Web UI · Private Reply]` clickable URL notification to Telegram so sensitive prompts and answers stay strictly over LAN/Tailscale and never touch Telegram's plaintext servers.
   - `full`: Sends the full formatted reply (split into 4096-char chunks or `.html` attachment if needed).
   - `off`: Web UI turns stay quiet in Telegram (still persisted in SQLite `messages` for unified history).
 
@@ -193,7 +194,7 @@ Decoupling `GatewayCore` enables an optional `TELEGRAM_MODE` setting in future r
 ### Phase B: Extract Shared `GatewayCore` & `TurnRunner`
 1. Create `gateway/core.py` encapsulating `TurnRunner` (chat locking, `AgyBridge` pool, steering/stop, protocol extraction, artifact saving, `traces.jsonl` logging, and `messages` persistence) and `ControlService` (project & schedule operations).
 2. Refactor `gateway/bot.py` and `gateway/web_ui.py` to delegate all execution and control actions to `GatewayCore`, eliminating duplicated `AgyBridge` loops. Web UI `POST /api/chat/send` streams from `GatewayCore.start_background_turn(...)` over a bounded queue so mobile browser backgrounding or SSE drops never cancel an in-flight turn or interrupt Telegram sync, while the SPA auto-reconnects `/api/events` and refreshes history on `visibilitychange`.
-3. Keep all 231+ existing unit and integration tests passing without regressions.
+3. Keep all 233+ existing unit and integration tests passing without regressions.
 
 ### Phase C: Rich-Text Web Cockpit & Channel Modes
 1. Upgrade `gateway/web_ui_template.py` with full Markdown/code-highlighting/table rendering, inline `[AGY_ACTIONS]` clickable buttons, inline report/media previews, Model/Effort/Permission/Usage controls, file upload, and spoken `[AGY_VOICE]` playback.
