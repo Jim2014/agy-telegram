@@ -2135,6 +2135,7 @@ async def handle_cmd_web(
         web_ui.set_host_mode("" if clean_arg in ("auto", "default") else clean_arg)
 
     from gateway.lan_media import detect_lan_ip, detect_tailscale_ip
+    from gateway.service_registry import build_service_urls, is_port_listening
 
     session = bot.session_manager.get_session(chat_id)
     active_proj = session.active_project or "default"
@@ -2152,6 +2153,27 @@ async def handle_cmd_web(
         lines.append(
             f"• 🔒 <a href=\"{escape_html(ts_url or '')}\">Tailscale ({escape_html(ts_ip)}:{web_ui.port})</a>"
         )
+
+    cp = getattr(bot, "control_plane", None)
+    if cp is not None:
+        svc_projects = [
+            p for p in cp.list_projects()
+            if int(p.get("service_port") or 0) > 0 and p.get("name") not in ("agy-telegram", "default")
+        ]
+        if svc_projects:
+            lines.append("\n🧩 <b>Project Web Apps</b>")
+            for p in svc_projects:
+                sport = int(p.get("service_port") or 0)
+                spath = str(p.get("service_path") or "/")
+                sdesc = str(p.get("service_desc") or "").strip()
+                alive = is_port_listening(sport)
+                dot = "🟢" if alive else "⚪"
+                urls = build_service_urls(sport, spath, lan_ip=lan_host, tailscale_ip=ts_ip)
+                links = [f"<a href=\"{escape_html(urls['lan_url'] or '')}\">🏠 LAN (:{sport})</a>"]
+                if urls.get("tailscale_url"):
+                    links.append(f"<a href=\"{escape_html(urls['tailscale_url'] or '')}\">🔒 Tailscale (:{sport})</a>")
+                desc_part = f" — <i>{escape_html(sdesc)}</i>" if sdesc else ""
+                lines.append(f"{dot} <b>{escape_html(p['name'])}</b>{desc_part}: {' · '.join(links)}")
 
     msg_text = "\n".join(lines)
     if edit_message_id is not None:

@@ -69,6 +69,9 @@ class ControlPlaneDB:
                     min_interval_seconds INTEGER NOT NULL DEFAULT 300,
                     rate_limit_per_hour INTEGER NOT NULL DEFAULT 20,
                     rule_installed INTEGER NOT NULL DEFAULT 0,
+                    service_port INTEGER NOT NULL DEFAULT 0,
+                    service_path TEXT NOT NULL DEFAULT '/',
+                    service_desc TEXT NOT NULL DEFAULT '',
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
                 );
@@ -141,6 +144,13 @@ class ControlPlaneDB:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(messages)").fetchall()}
             if "meta_json" not in cols:
                 conn.execute("ALTER TABLE messages ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
+            proj_cols = {r[1] for r in conn.execute("PRAGMA table_info(projects)").fetchall()}
+            if "service_port" not in proj_cols:
+                conn.execute("ALTER TABLE projects ADD COLUMN service_port INTEGER NOT NULL DEFAULT 0")
+            if "service_path" not in proj_cols:
+                conn.execute("ALTER TABLE projects ADD COLUMN service_path TEXT NOT NULL DEFAULT '/'")
+            if "service_desc" not in proj_cols:
+                conn.execute("ALTER TABLE projects ADD COLUMN service_desc TEXT NOT NULL DEFAULT ''")
         _chmod_0600(self.db_path)
 
     def get_setting(self, key: str, default: str = "") -> str:
@@ -461,6 +471,35 @@ class ControlPlaneDB:
                 "UPDATE projects SET rule_installed = ?, updated_at = ? WHERE name = ?",
                 (1 if installed else 0, time.time(), clean_name),
             )
+
+    def set_project_service(
+        self,
+        name: str,
+        port: int,
+        path: str = "/",
+        desc: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Register or clear a project's local web service port, URL path, and short description."""
+        try:
+            clean_port = int(port)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Service port must be an integer between 0 and 65535.") from exc
+        if clean_port < 0 or clean_port > 65535:
+            raise ValueError("Service port must be between 0 and 65535.")
+
+        raw_path = (path or "").strip() or "/"
+        clean_path = raw_path if raw_path.startswith("/") else f"/{raw_path}"
+        clean_desc = (desc or "").strip()[:160]
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE projects
+                SET service_port = ?, service_path = ?, service_desc = ?, updated_at = ?
+                WHERE name = ?
+                """,
+                (clean_port, clean_path, clean_desc, time.time(), name),
+            )
+        return self.get_project(name)
 
     def record_heartbeat(
         self,
@@ -940,8 +979,8 @@ def install_project_bus_rule(
         f"- **Capabilities:** Report live state/heartbeats, send user notifications/alerts, "
         f"query active gateway network host (`{cli_command} host`), and manage this project's own scheduled/heartbeat tasks.\n"
         f"- **Phone-Reachable Service Links:** When starting a local web server or returning a clickable URL for the user's phone, "
-        f"bind the server to `0.0.0.0:<port>` (never `127.0.0.1` only), run `{cli_command} host --json` "
-        f"(or read `AGY_PUBLIC_HOST` / `AGY_HOST_MODE` if `{cli_command}` is unavailable) to get the gateway's active `lan` or `tailscale` IP, "
+        f"bind the server to `0.0.0.0:<port>` (never `127.0.0.1` only), register the port with `{cli_command} service --port <port> --desc \"<short app summary>\"` so it appears in `/web` and the Web UI header, "
+        f"run `{cli_command} host --json` (or read `AGY_PUBLIC_HOST` / `AGY_HOST_MODE` if `{cli_command}` is unavailable) to get the gateway's active `lan` or `tailscale` IP, "
         f"and format the result as a **clickable Markdown link** such as `[Open Service](http://<host>:<port>)` or a bare `http://<host>:<port>` URL — "
         f"**never** wrap the final URL in backticks or a code block, and never return `localhost` or `127.0.0.1`.\n"
         f"- **Always Query Live Usage:** Before calling `{cli_command}` or whenever a command fails, "

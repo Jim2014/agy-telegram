@@ -40,6 +40,7 @@ from gateway.file_renderers import (
 )
 from gateway.message_formatter import format_duration, format_local_reset_time, format_tokens
 from gateway.lan_media import _normalize_public_host, detect_lan_ip, detect_tailscale_ip
+from gateway.service_registry import discover_project_service, is_port_listening
 from gateway.ui_keyboards import fetch_agy_models
 from gateway.voice_tts import (
     DEFAULT_VOICE_EN,
@@ -291,6 +292,7 @@ class WebUIServer:
         app.router.add_post("/api/projects/{name}/init-rule", self._handle_project_init_rule)
         app.router.add_post("/api/projects/{name}/open", self._handle_project_open)
         app.router.add_post("/api/projects/{name}/retry-turbo", self._handle_project_retry_turbo)
+        app.router.add_post("/api/projects/{name}/service", self._handle_project_service)
         app.router.add_post("/api/schedules", self._handle_schedule_add)
         app.router.add_post("/api/schedules/{task_id}/toggle", self._handle_schedule_toggle)
         app.router.add_post("/api/schedules/{task_id}/run", self._handle_schedule_run)
@@ -472,6 +474,34 @@ class WebUIServer:
             )
 
         projects = self.bot.control_plane.list_projects() if hasattr(self.bot, "control_plane") else []
+        if projects and hasattr(self.bot, "control_plane"):
+            cp_ref = self.bot.control_plane
+            gw_port = int(self.port or 8765)
+
+            def _enrich_services() -> None:
+                for proj in projects:
+                    sport = int(proj.get("service_port") or 0)
+                    pname = str(proj.get("name") or "")
+                    if sport <= 0 and pname not in ("agy-telegram", "default"):
+                        disc = discover_project_service(
+                            str(proj.get("path") or ""),
+                            exclude_ports={gw_port, 8766},
+                        )
+                        if disc and disc.get("port"):
+                            sport = int(disc["port"])
+                            cp_ref.set_project_service(
+                                pname,
+                                port=sport,
+                                path=str(disc.get("path") or "/"),
+                                desc=str(disc.get("desc") or proj.get("service_desc") or ""),
+                            )
+                            proj["service_port"] = sport
+                            proj["service_path"] = str(disc.get("path") or "/")
+                            if disc.get("desc"):
+                                proj["service_desc"] = str(disc["desc"])
+                    proj["service_alive"] = is_port_listening(sport) if sport > 0 else False
+
+            await asyncio.to_thread(_enrich_services)
         tasks = self.bot.scheduler.list_tasks(chat_id=chat_id if chat_id else None) if hasattr(self.bot, "scheduler") else []
         runs = self.bot.control_plane.list_schedule_runs(limit=25) if hasattr(self.bot, "control_plane") else []
         events = self.bot.control_plane.list_events(limit=30) if hasattr(self.bot, "control_plane") else []
@@ -598,6 +628,41 @@ class WebUIServer:
             "permission_preset": "turbo",
             "prompt": last_prompt,
         })
+
+    async def _handle_project_service(self, request: web.Request) -> web.Response:
+        """Update a project's registered web service port, path, and short description."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        pname = request.match_info["name"].strip()
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"ok": False, "error": "Expected JSON object"}, status=400)
+
+        cp = getattr(self.bot, "control_plane", None)
+        if cp is None or cp.get_project(pname) is None:
+            return web.json_response({"ok": False, "error": f"Project '{pname}' not found"}, status=404)
+        try:
+            updated = cp.set_project_service(
+                pname,
+                port=int(body.get("port") or 0),
+                path=str(body.get("path") or "/"),
+                desc=str(body.get("desc") or ""),
+            )
+        except (TypeError, ValueError) as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+        self.bot.event_bus.publish(
+            event_type="project.updated",
+            project=pname,
+            chat_id=self._default_chat_id(),
+            source="web",
+            payload={"action": "service", "service_port": (updated or {}).get("service_port", 0)},
+        )
+        return web.json_response({"ok": True, "project": updated})
 
     async def _handle_schedule_add(self, request: web.Request) -> web.Response:
         denied = self._require_auth_or_401(request)

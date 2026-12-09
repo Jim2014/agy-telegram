@@ -1113,6 +1113,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     <div class="topbar-row">
       <button type="button" class="btn icon-btn menu-btn" id="btn-menu-toggle" aria-expanded="false" aria-controls="nav-menu" title="Menu">☰<span class="busy-dot" id="menu-busy-dot"></span></button>
       <select id="chat-project-select" aria-label="Active Project"></select>
+      <a id="btn-proj-app-link" class="btn compact" target="_blank" rel="noopener noreferrer" style="display:none;flex:0 0 auto;text-decoration:none;" title="Open project web app">🌐</a>
       <select id="chat-sync-mode" aria-label="Telegram Sync Mode">
         <option value="summary">TG: Summary</option>
         <option value="full">TG: Full</option>
@@ -1900,6 +1901,29 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
     }}
 
+    function buildProjectAppUrl(port, path = "/") {{
+      const p = Number(port || 0);
+      if (!p || p <= 0) return "";
+      const normPath = path && path.startsWith("/") ? path : ("/" + (path || ""));
+      return `${{window.location.protocol}}//${{window.location.hostname}}:${{p}}${{normPath}}`;
+    }}
+
+    function updateActiveProjectAppLink() {{
+      const link = document.getElementById("btn-proj-app-link");
+      if (!link) return;
+      const proj = (state.projectsList || []).find((x) => x.name === state.activeProject);
+      const port = Number((proj && proj.service_port) || 0);
+      if (!port || port <= 0) {{
+        link.style.display = "none";
+        link.removeAttribute("href");
+        return;
+      }}
+      link.href = buildProjectAppUrl(port, proj.service_path || "/");
+      link.textContent = proj.service_alive ? `🟢 :${{port}}` : `🌐 :${{port}}`;
+      link.title = `Open ${{proj.name}} (${{proj.service_alive ? "running" : "offline"}} on :${{port}})`;
+      link.style.display = "inline-flex";
+    }}
+
     function renderChatProjectSelectOptions() {{
       const projects = state.projectsList || [];
       const chatSel = document.getElementById("chat-project-select");
@@ -1926,6 +1950,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         state.activeProject = projects[0].name;
         chatSel.value = state.activeProject;
       }}
+      updateActiveProjectAppLink();
     }}
 
     function renderAll(res) {{
@@ -2017,17 +2042,21 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
                 <span class="badge ${{stCls}}">${{esc(p.status)}}</span>
                 <span class="badge muted">${{esc(p.comm_mode)}}</span>
                 ${{p.rule_installed ? '<span class="badge ok">Rule Ready</span>' : '<span class="badge muted">No Rule</span>'}}
+                ${{Number(p.service_port || 0) > 0 ? `<span class="badge ${{p.service_alive ? "ok" : "muted"}}">${{p.service_alive ? "🟢" : "⚪"}} :${{Number(p.service_port)}}</span>` : ""}}
               </div>
               <span class="badge ${{hbCls}}">${{esc(p.last_state)}} · ${{esc(fmtAgo(p.last_heartbeat_at))}}</span>
             </div>
             <div class="meta"><strong>Role:</strong> ${{esc(p.role || "No role set")}}</div>
+            ${{p.service_desc ? `<div class="meta"><strong>App:</strong> ${{esc(p.service_desc)}}</div>` : ""}}
             <div class="meta"><strong>Latest:</strong> ${{esc(p.last_summary || "No heartbeat summary yet")}}</div>
             <div class="meta mono muted">${{esc(p.path)}}</div>
             <div class="btn-row">
               <button type="button" class="btn compact primary" onclick="openProjectChat('${{esc(p.name)}}')">💬 Open Chat</button>
+              ${{Number(p.service_port || 0) > 0 ? `<a class="btn compact" href="${{esc(buildProjectAppUrl(p.service_port, p.service_path || "/"))}}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">🌐 App</a>` : ""}}
               <button type="button" class="btn compact" onclick="setProjectStatus('${{esc(p.name)}}', '${{nextStatus}}')">${{toggleLabel}}</button>
               ${{p.status !== "stopped" ? `<button type="button" class="btn compact danger" onclick="setProjectStatus('${{esc(p.name)}}', 'stopped')">🛑 Stop</button>` : ""}}
               <button type="button" class="btn compact" onclick="editProjectRole('${{esc(p.name)}}', '${{esc(p.role || "")}}')">🏷️ Role</button>
+              <button type="button" class="btn compact" onclick="editProjectService('${{esc(p.name)}}', ${{Number(p.service_port || 0)}}, '${{esc(p.service_desc || "")}}')">🔌 Port</button>
               <button type="button" class="btn compact" onclick="initProjectRule('${{esc(p.name)}}')">🧩 Rule</button>
               <button type="button" class="btn compact danger" onclick="deleteProject('${{esc(p.name)}}')">🗑 Delete</button>
             </div>
@@ -2101,6 +2130,28 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           body: JSON.stringify({{ role }}),
         }});
         toast("Role updated");
+        await refreshState();
+      }} catch (err) {{ toast(err.message); }}
+    }};
+    window.editProjectService = async function(name, currentPort, currentDesc) {{
+      const portRaw = window.prompt(`Web app port for ${{name}} (0 to clear):`, String(currentPort || ""));
+      if (portRaw === null) return;
+      const port = Number(portRaw.trim() || "0");
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {{
+        toast("Port must be an integer between 0 and 65535");
+        return;
+      }}
+      let desc = currentDesc || "";
+      if (port > 0) {{
+        const d = window.prompt(`Short description for ${{name}} (optional):`, desc);
+        if (d !== null) desc = d;
+      }}
+      try {{
+        await apiFetch(`/api/projects/${{encodeURIComponent(name)}}/service`, {{
+          method: "POST",
+          body: JSON.stringify({{ port, path: "/", desc }}),
+        }});
+        toast(port > 0 ? `Saved port :${{port}} for ${{name}}` : `Cleared port for ${{name}}`);
         await refreshState();
       }} catch (err) {{ toast(err.message); }}
     }};
@@ -2888,6 +2939,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       state.activeProject = val;
       state.filesPath = "";
       clearActiveTurnUi();
+      updateActiveProjectAppLink();
       try {{
         await apiFetch(`/api/projects/${{encodeURIComponent(val)}}/open`, {{ method: "POST", body: "{{}}" }});
       }} catch (err) {{ /* non-fatal */ }}

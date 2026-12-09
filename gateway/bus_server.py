@@ -205,6 +205,25 @@ class BusServer:
         if action == "whoami":
             return {"ok": True, "project": proj}
 
+        if action == "service":
+            try:
+                port_val = int(req.get("port") or 0)
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "Invalid 'port' integer."}
+            path_val = str(req.get("path") or "/").strip() or "/"
+            desc_val = str(req.get("desc") or "").strip()
+            try:
+                updated = self.control_plane.set_project_service(pname, port=port_val, path=path_val, desc=desc_val)
+            except ValueError as e:
+                return {"ok": False, "error": str(e)}
+            return {
+                "ok": True,
+                "project": pname,
+                "service_port": (updated or proj).get("service_port", port_val),
+                "service_path": (updated or proj).get("service_path", path_val),
+                "service_desc": (updated or proj).get("service_desc", desc_val),
+            }
+
         if action == "heartbeat":
             state = str(req.get("state") or "ok").strip().lower()
             summary = str(req.get("summary") or "").strip()
