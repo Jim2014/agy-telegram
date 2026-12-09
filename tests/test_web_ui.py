@@ -1164,3 +1164,12 @@ async def test_web_ui_tts_voice_selection_persists_and_applies_to_audio(
                 assert resp.status == 400
     finally:
         await web_bot.web_ui.stop()
+
+
+def test_web_ui_template_hides_agy_voice_in_history_and_done():
+    from gateway.web_ui_template import render_web_ui_spa
+
+    html = render_web_ui_spa(auth_required=False)
+    assert 'm.role === "assistant" ? stripStreamingProtocolTags(m.text, false) : m.text' in html
+    assert "cleanedDone ? renderMarkdown(cleanedDone) : \"\"" in html
+    assert "stripStreamingProtocolTags(text, isStreaming = true)" in html

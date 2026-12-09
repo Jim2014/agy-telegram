@@ -1765,16 +1765,20 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
     }};
 
-    function stripStreamingProtocolTags(text) {{
+    function stripStreamingProtocolTags(text, isStreaming = true) {{
       let out = String(text || "");
       out = out.replace(/\\[AGY_VOICE[^\\]]*\\][\\s\\S]*?\\[END_AGY_VOICE\\]/gi, "");
       out = out.replace(/\\[AGY_ACTIONS\\][\\s\\S]*?\\[END_AGY_ACTIONS\\]/gi, "");
       out = out.replace(/\\[AGY_FILE\\][\\s\\S]*?\\[END_AGY_FILE\\]/gi, "\\n[📄 Report attached]\\n");
       out = out.replace(/\\[AGY_IPC[^\\]]*\\][\\s\\S]*?\\[END_AGY_IPC\\]/gi, "");
-      for (const marker of ["[AGY_VOICE", "[AGY_ACTIONS", "[AGY_FILE", "[AGY_IPC"]) {{
-        const idx = out.indexOf(marker);
-        if (idx !== -1) {{
-          out = out.slice(0, idx);
+      out = out.replace(/(?:^|\\r?\\n)[ \\t]*\\[AGY_VOICE\\b[\\s\\S]*$/i, "");
+      if (isStreaming) {{
+        const upper = out.toUpperCase();
+        for (const marker of ["[AGY_VOICE", "[AGY_ACTIONS", "[AGY_FILE", "[AGY_IPC"]) {{
+          const idx = upper.indexOf(marker);
+          if (idx !== -1 && (idx === 0 || out[idx - 1] !== "`")) {{
+            out = out.slice(0, idx);
+          }}
         }}
       }}
       return out.trim();
@@ -2320,7 +2324,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
                 <span>${{esc(fmtTs(m.timestamp))}}</span>
               </div>
               ${{toolsHtml}}
-              <div class="msg-body">${{renderMarkdown(m.text)}}</div>
+              <div class="msg-body">${{renderMarkdown(m.role === "assistant" ? stripStreamingProtocolTags(m.text, false) : m.text)}}</div>
               ${{actionsHtml}}
               ${{metaHtml}}
               ${{voiceHtml}}
@@ -2553,7 +2557,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               receivedFinal = true;
               if (ev.text) accText = ev.text;
               const cleanedDone = stripStreamingProtocolTags(accText);
-              sText.innerHTML = renderMarkdown(cleanedDone || accText);
+              sText.innerHTML = cleanedDone ? renderMarkdown(cleanedDone) : "";
               const actsHtml = renderActionChipsHtml(ev.actions);
               if (actsHtml) {{
                 liveBubble.insertAdjacentHTML("beforeend", actsHtml);

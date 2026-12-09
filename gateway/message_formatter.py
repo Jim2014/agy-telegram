@@ -1250,8 +1250,12 @@ class AgyVoiceBlock:
 
 
 AGY_VOICE_PATTERN = re.compile(
-    r"(?:^|\r?\n)[ \t]*\[AGY_VOICE(?:\s+lang=[\"']?([a-zA-Z_-]+)[\"']?)?\][ \t]*\r?\n((?:(?!\[AGY_VOICE).)*?)\r?\n[ \t]*\[END_AGY_VOICE\][ \t]*(?=\r?\n|$)",
+    r"(?:^|\r?\n)[ \t]*\[AGY_VOICE(?:\s+lang=[\"']?([a-zA-Z_-]+)[\"']?)?\][ \t]*(?:\r?\n|[ \t]+)?((?:(?!\[AGY_VOICE).)*?)(?:\r?\n[ \t]*|[ \t]*)?\[END_AGY_VOICE\][ \t]*(?=\r?\n|$)",
     re.DOTALL | re.IGNORECASE,
+)
+AGY_VOICE_UNCLOSED_PATTERN = re.compile(
+    r"(?:^|\r?\n)[ \t]*\[AGY_VOICE(?:\s+lang=[\"']?([a-zA-Z_-]+)[\"']?)?\][ \t]*(?:\r?\n|$)([\s\S]*)$",
+    re.IGNORECASE,
 )
 
 
@@ -1262,7 +1266,7 @@ def extract_agy_voice_block(text: str) -> Tuple[str, Optional[AgyVoiceBlock]]:
     Returns:
       (cleaned_text, voice_block_or_None)
     """
-    if not text or "[AGY_VOICE" not in text:
+    if not text or "[AGY_VOICE" not in text.upper():
         return text, None
 
     voice_block: Optional[AgyVoiceBlock] = None
@@ -1288,6 +1292,8 @@ def extract_agy_voice_block(text: str) -> Tuple[str, Optional[AgyVoiceBlock]]:
         return ""
 
     cleaned = AGY_VOICE_PATTERN.sub(repl_voice, text)
+    if "[AGY_VOICE" in cleaned.upper():
+        cleaned = AGY_VOICE_UNCLOSED_PATTERN.sub(repl_voice, cleaned)
     cleaned = re.sub(r"\[/?AGY_TEXT\]", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\[/?AGY_DISPLAY\]", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()

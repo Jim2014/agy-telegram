@@ -804,6 +804,32 @@ def test_render_agy_file_rewrites_html_media_links_and_adds_file_footer(tmp_path
     assert "/file out/wireframe.png" in html_out
 
 
+def test_extract_agy_voice_block_edge_cases():
+    from gateway.message_formatter import extract_agy_voice_block
+
+    # 1. Unclosed [AGY_VOICE lang="zh"] at end of message (e.g. missing [END_AGY_VOICE])
+    unclosed = '已完成修复。\n\n[AGY_VOICE lang="zh"]\n我已经修复了语音标签的显示问题。'
+    cleaned_unclosed, voice_unclosed = extract_agy_voice_block(unclosed)
+    assert cleaned_unclosed == "已完成修复。"
+    assert voice_unclosed is not None
+    assert voice_unclosed.lang == "zh"
+    assert "我已经修复了语音标签的显示问题" in voice_unclosed.text
+
+    # 2. Single-line [AGY_VOICE lang="zh"]...[END_AGY_VOICE] without inner newlines
+    inline_block = 'Task completed.\n[AGY_VOICE lang="en"]All checks passed.[END_AGY_VOICE]'
+    cleaned_inline, voice_inline = extract_agy_voice_block(inline_block)
+    assert cleaned_inline == "Task completed."
+    assert voice_inline is not None
+    assert voice_inline.lang == "en"
+    assert voice_inline.text == "All checks passed."
+
+    # 3. Inline backticked mention in prose must remain untouched
+    prose = 'Web UI 回复会显示 `[AGY_VOICE lang="zh"]`，这个应该被隐藏吧。'
+    cleaned_prose, voice_prose = extract_agy_voice_block(prose)
+    assert cleaned_prose == prose
+    assert voice_prose is None
+
+
 
 
 
