@@ -365,7 +365,15 @@ class WebUIServer:
 
     async def _handle_index(self, request: web.Request) -> web.Response:
         html_doc = render_web_ui_spa(auth_required=self.auth_enabled)
-        resp = web.Response(text=html_doc, content_type="text/html", charset="utf-8")
+        resp = web.Response(
+            text=html_doc,
+            content_type="text/html",
+            charset="utf-8",
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                "Pragma": "no-cache",
+            },
+        )
         q_tok = request.query.get("token", "").strip()
         if self.auth_enabled and q_tok and self._is_token_valid(q_tok):
             resp.set_cookie(

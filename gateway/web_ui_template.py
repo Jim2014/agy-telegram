@@ -1915,7 +1915,11 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         }}
         return `<option value="${{esc(p.name)}}">${{esc(label)}}</option>`;
       }}).join("");
-      chatSel.innerHTML = chatOpts || '<option value="default">default</option>';
+      const nextHtml = chatOpts || '<option value="default">default</option>';
+      if (chatSel.dataset.renderedHtml !== nextHtml) {{
+        chatSel.innerHTML = nextHtml;
+        chatSel.dataset.renderedHtml = nextHtml;
+      }}
       if (state.activeProject && projects.some((p) => p.name === state.activeProject)) {{
         chatSel.value = state.activeProject;
       }} else if (projects[0]) {{
