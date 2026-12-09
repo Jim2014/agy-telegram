@@ -26,6 +26,12 @@ from aiohttp import web
 
 from gateway.commands import _collect_conversation_artifacts, _run_agy_readonly_cmd
 from gateway.dir_tree import get_file_icon
+from gateway.fs_browser import (
+    list_directories,
+    normalize_root_list,
+    search_directories_global,
+    search_directories_in_root,
+)
 from gateway.file_renderers import (
     classify_media_kind,
     format_file_size,
@@ -308,6 +314,9 @@ class WebUIServer:
         app.router.add_get("/api/artifacts/raw/{key}", self._handle_artifact_raw)
         app.router.add_post("/api/settings/telegram-sync", self._handle_set_telegram_sync)
         app.router.add_post("/api/settings/session", self._handle_set_session)
+        app.router.add_get("/api/settings/project-roots", self._handle_get_project_roots)
+        app.router.add_post("/api/settings/project-roots", self._handle_set_project_roots)
+        app.router.add_get("/api/fs/dirs", self._handle_fs_dirs)
         return app
 
     async def start(self) -> int:
@@ -1086,6 +1095,170 @@ class WebUIServer:
             "tts_voice_en": (cp.get_setting("tts_voice_en", "") if cp else "") or DEFAULT_VOICE_EN,
         })
 
+    def _registered_project_paths(self) -> List[str]:
+        """Collect all known registered project directory paths."""
+        paths: List[str] = []
+        chat_id = self._default_chat_id()
+        session = self.bot.session_manager.get_session(chat_id) if chat_id else None
+        if session:
+            for meta in (session.projects or {}).values():
+                p = (meta or {}).get("path")
+                if p:
+                    paths.append(str(p))
+        cp = getattr(self.bot, "control_plane", None)
+        if cp is not None:
+            for proj in cp.list_projects():
+                p = (proj or {}).get("path")
+                if p:
+                    paths.append(str(p))
+        return paths
+
+    def _get_project_roots_state(self) -> Tuple[List[str], str]:
+        """Load normalized project root presets and active default root from ControlPlaneDB."""
+        candidates: List[str] = []
+        work_dir = getattr(self.bot.config, "agy_working_dir", "") or os.getcwd()
+        try:
+            work_parent = Path(work_dir).expanduser().resolve().parent
+            candidates.append(str(work_parent))
+        except Exception:
+            pass
+        candidates.append(str(Path.home()))
+
+        cp = getattr(self.bot, "control_plane", None)
+        raw_roots: List[str] = []
+        default_root = ""
+        if cp is not None:
+            raw_json = cp.get_setting("project_roots", "")
+            if raw_json:
+                try:
+                    parsed = json.loads(raw_json)
+                    if isinstance(parsed, list):
+                        raw_roots = [str(item) for item in parsed if item]
+                except Exception:
+                    raw_roots = []
+            default_root = (cp.get_setting("default_project_root", "") or "").strip()
+
+        roots = normalize_root_list(raw_roots, default_candidates=candidates)
+        if default_root:
+            try:
+                resolved_def = str(Path(default_root).expanduser().resolve())
+                if Path(resolved_def).is_dir():
+                    if resolved_def not in roots:
+                        roots.insert(0, resolved_def)
+                    default_root = resolved_def
+                else:
+                    default_root = ""
+            except Exception:
+                default_root = ""
+        if not default_root:
+            default_root = roots[0] if roots else str(Path.home())
+        return roots, default_root
+
+    def _save_project_roots_state(self, roots: List[str], default_root: str) -> None:
+        """Persist project root presets and default root in ControlPlaneDB."""
+        cp = getattr(self.bot, "control_plane", None)
+        if cp is None:
+            return
+        cp.set_setting("project_roots", json.dumps(roots))
+        cp.set_setting("default_project_root", default_root)
+
+    async def _handle_get_project_roots(self, request: web.Request) -> web.Response:
+        """Return saved workspace root presets and the active default root."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        roots, default_root = self._get_project_roots_state()
+        return web.json_response({"ok": True, "roots": roots, "default_root": default_root})
+
+    async def _handle_set_project_roots(self, request: web.Request) -> web.Response:
+        """Add, remove, or select a workspace root preset."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"ok": False, "error": "Expected JSON object"}, status=400)
+
+        action = str(body.get("action") or "select").strip().lower()
+        raw_path = str(body.get("path") or "").strip()
+        if not raw_path:
+            return web.json_response({"ok": False, "error": "Root directory path cannot be empty"}, status=400)
+
+        try:
+            resolved = Path(raw_path).expanduser().resolve()
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": f"Invalid path: {exc}"}, status=400)
+
+        roots, default_root = self._get_project_roots_state()
+        target = str(resolved)
+
+        if action == "remove":
+            if len(roots) <= 1 and target in roots:
+                return web.json_response({"ok": False, "error": "Cannot remove the last workspace root"}, status=400)
+            roots = [r for r in roots if r != target]
+            if not roots:
+                roots = normalize_root_list([], default_candidates=[str(Path.home())])
+            if default_root == target or default_root not in roots:
+                default_root = roots[0]
+        elif action in {"add", "select"}:
+            if not resolved.is_dir():
+                return web.json_response({"ok": False, "error": f"Directory does not exist: {resolved}"}, status=400)
+            if target not in roots:
+                roots.append(target)
+            if action == "select" or body.get("make_default", True):
+                default_root = target
+        else:
+            return web.json_response({"ok": False, "error": f"Unsupported action: {action}"}, status=400)
+
+        self._save_project_roots_state(roots, default_root)
+        return web.json_response({"ok": True, "roots": roots, "default_root": default_root})
+
+    async def _handle_fs_dirs(self, request: web.Request) -> web.Response:
+        """Browse subdirectories or search folder names in root/global scope."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+
+        roots, default_root = self._get_project_roots_state()
+        raw_path = (request.query.get("path") or "").strip() or default_root
+        query = (request.query.get("q") or "").strip()
+        scope = (request.query.get("scope") or "").strip().lower()
+        registered = self._registered_project_paths()
+
+        if scope == "global":
+            if not query:
+                return web.json_response({"ok": False, "error": "Search query is required for global search"}, status=400)
+            res = await asyncio.to_thread(
+                search_directories_global,
+                query,
+                registered_paths=registered,
+                limit=60,
+                fallback_root=default_root,
+            )
+        elif scope == "root" and query:
+            res = await asyncio.to_thread(
+                search_directories_in_root,
+                raw_path,
+                query,
+                registered_paths=registered,
+                max_depth=3,
+                limit=80,
+            )
+        else:
+            res = await asyncio.to_thread(
+                list_directories,
+                raw_path,
+                registered_paths=registered,
+                query=query,
+                limit=200,
+            )
+
+        status = 200 if res.get("ok") else 400
+        return web.json_response(res, status=status)
+
     async def _handle_chat_reset(self, request: web.Request) -> web.Response:
         """Reset conversation_id and usage stats for the active project cleanly."""
         denied = self._require_auth_or_401(request)
@@ -1117,7 +1290,15 @@ class WebUIServer:
         name = str(body.get("name") or "").strip()
         path = str(body.get("path") or "").strip()
         init_rule = bool(body.get("init_rule", False))
-        proj, err = self.bot.core.create_project(chat_id, name, path, init_rule=init_rule, source="web")
+        create_dir = bool(body.get("create_dir", False))
+        proj, err = self.bot.core.create_project(
+            chat_id,
+            name,
+            path,
+            init_rule=init_rule,
+            create_dir=create_dir,
+            source="web",
+        )
         if proj is None:
             return web.json_response({"ok": False, "error": err}, status=400)
         return web.json_response({"ok": True, "project": proj})

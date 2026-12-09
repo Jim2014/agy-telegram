@@ -650,9 +650,10 @@ class GatewayCore:
         name: str,
         path: str,
         init_rule: bool = False,
+        create_dir: bool = False,
         source: str = "web",
     ) -> Tuple[Optional[Dict[str, Any]], str]:
-        """Register a new project backed by an existing workspace directory."""
+        """Register a new project, optionally creating its workspace directory."""
         clean_name = (name or "").strip()
         if not clean_name:
             return None, "Project name cannot be empty"
@@ -661,7 +662,15 @@ class GatewayCore:
             return None, "Project directory path cannot be empty"
         resolved = Path(raw_path).expanduser().resolve()
         if not resolved.is_dir():
-            return None, f"Directory does not exist: {resolved}"
+            if resolved.exists():
+                return None, f"Path exists and is not a directory: {resolved}"
+            if create_dir:
+                try:
+                    resolved.mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    return None, f"Failed to create directory {resolved}: {exc}"
+            else:
+                return None, f"Directory does not exist: {resolved}"
 
         try:
             self.session_manager.create_project(chat_id, clean_name, str(resolved))

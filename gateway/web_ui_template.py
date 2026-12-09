@@ -465,6 +465,201 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       flex-direction: column;
       gap: 8px;
     }}
+    .proj-roots-head {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }}
+    .proj-roots-bar {{
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 6px;
+      margin-bottom: 8px;
+      -webkit-overflow-scrolling: touch;
+    }}
+    .root-chip {{
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex: 0 0 auto;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+    }}
+    .root-chip.active {{
+      border-color: var(--accent);
+      background: rgba(59, 130, 246, 0.16);
+      color: var(--text);
+      font-weight: 600;
+    }}
+    .root-chip-del {{
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1;
+      padding: 0 2px;
+      cursor: pointer;
+    }}
+    .seg-tabs {{
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      margin-bottom: 8px;
+    }}
+    .seg-tab {{
+      border: 0;
+      border-radius: 8px;
+      padding: 6px 8px;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+    }}
+    .seg-tab.active {{
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+    }}
+    .proj-search-row {{
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }}
+    .proj-search-row input {{
+      flex: 1 1 auto;
+      min-width: 0;
+    }}
+    .scope-toggle {{
+      display: inline-flex;
+      flex: 0 0 auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      background: var(--bg);
+    }}
+    .scope-btn {{
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 7px 8px;
+      cursor: pointer;
+      white-space: nowrap;
+    }}
+    .scope-btn.active {{
+      background: var(--accent);
+      color: #fff;
+    }}
+    .dir-crumb-bar {{
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }}
+    .dir-cur-path {{
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+    }}
+    .dir-browser-list {{
+      max-height: 220px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--bg);
+      -webkit-overflow-scrolling: touch;
+    }}
+    .dir-item {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+      font-size: 13px;
+    }}
+    .dir-item:last-child {{ border-bottom: 0; }}
+    .dir-item.selected {{
+      background: rgba(59, 130, 246, 0.16);
+    }}
+    .dir-item-main {{
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      flex: 1 1 auto;
+    }}
+    .dir-item-title {{
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }}
+    .dir-item-name {{
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 500;
+    }}
+    .dir-item-sub {{
+      font-size: 11px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }}
+    .dir-badge {{
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      flex: 0 0 auto;
+    }}
+    .dir-badge.registered {{
+      border-color: var(--accent);
+      color: var(--accent);
+    }}
+    .dir-enter-btn {{
+      flex: 0 0 auto;
+      padding: 4px 9px;
+      font-size: 13px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+    }}
+    .dir-empty {{
+      padding: 14px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12px;
+    }}
     @media (max-width: 520px) {{
       .btn-full-mobile {{ width: 100%; }}
     }}
@@ -965,15 +1160,61 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         </div>
       </div>
       <div id="new-proj-form" class="card" style="display:none;">
-        <h2 style="margin-bottom:8px;">➕ New Project</h2>
-        <div class="sched-stack">
-          <input id="new-proj-name" placeholder="Project name (e.g. myapp)" />
-          <input id="new-proj-path" placeholder="Existing directory path (e.g. /path/to/myapp)" />
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+          <h2 style="margin:0;">➕ Add / New Project</h2>
+          <button type="button" class="btn compact" id="btn-new-proj-close" aria-label="Close">✕</button>
+        </div>
+        <div class="proj-roots-head">
+          <span>Workspace Roots</span>
+          <button type="button" class="btn compact" id="btn-add-root-toggle">+ Add Root</button>
+        </div>
+        <div id="add-root-row" class="proj-search-row" style="display:none;margin-bottom:8px;">
+          <input id="new-root-path-input" placeholder="Root path (e.g. ~/Projects)" />
+          <button type="button" class="btn compact primary" id="btn-add-root-save">Save</button>
+        </div>
+        <div id="proj-roots-list" class="proj-roots-bar"></div>
+
+        <div class="seg-tabs" id="proj-mode-tabs">
+          <button type="button" class="seg-tab active" data-mode="existing">📂 Existing Folder</button>
+          <button type="button" class="seg-tab" data-mode="new">✨ New Folder</button>
+        </div>
+
+        <div id="proj-existing-panel" class="sched-stack">
+          <div class="proj-search-row">
+            <input id="proj-dir-search" placeholder="Search folder name..." />
+            <div class="scope-toggle" role="group" aria-label="Search scope">
+              <button type="button" class="scope-btn active" data-scope="root" title="Search in selected root">Root</button>
+              <button type="button" class="scope-btn" data-scope="global" title="Search folders across Mac">All Mac</button>
+            </div>
+          </div>
+          <div class="dir-crumb-bar" id="proj-crumb-bar">
+            <button type="button" class="btn compact" id="btn-dir-up" title="Parent directory">⬆️</button>
+            <span class="dir-cur-path" id="proj-cur-path">~</span>
+            <button type="button" class="btn compact" id="btn-pin-cur-root" title="Save current folder as root">📌 Pin</button>
+          </div>
+          <div id="proj-dir-list" class="dir-browser-list">
+            <div class="dir-empty">Loading folders...</div>
+          </div>
+          <input id="new-proj-name" placeholder="Project name (auto-filled when selecting folder)" />
+          <input id="new-proj-path" placeholder="Directory path (select above or enter manually)" />
+        </div>
+
+        <div id="proj-new-panel" class="sched-stack" style="display:none;">
+          <div style="font-size:12px;color:var(--muted);">
+            Creating inside: <code id="proj-new-root-preview"></code>
+          </div>
+          <input id="new-proj-folder-name" placeholder="New project &amp; folder name (e.g. alpha)" />
+          <div style="font-size:11px;color:var(--muted);word-break:break-all;">
+            Target path: <code id="proj-new-path-preview"></code>
+          </div>
+        </div>
+
+        <div class="sched-stack" style="margin-top:8px;">
           <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
             <input id="new-proj-init" type="checkbox" style="width:auto;" checked />
             Install <code>agy-bus.md</code> rule automatically
           </label>
-          <button type="button" class="btn primary btn-full-mobile" id="btn-new-proj-create">Create Project</button>
+          <button type="button" class="btn primary btn-full-mobile" id="btn-new-proj-create">Add Project</button>
         </div>
       </div>
       <div id="board-projects"></div>
@@ -2648,28 +2889,341 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
     }});
 
-    document.getElementById("btn-new-proj-toggle").addEventListener("click", () => {{
-      const f = document.getElementById("new-proj-form");
-      f.style.display = f.style.display === "none" ? "block" : "none";
-    }});
-    document.getElementById("btn-new-proj-create").addEventListener("click", async () => {{
-      const name = document.getElementById("new-proj-name").value.trim();
-      const path = document.getElementById("new-proj-path").value.trim();
-      const initRule = !!document.getElementById("new-proj-init").checked;
-      if (!name || !path) {{
-        toast("Enter both project name and directory path");
+    const projBrowser = {{
+      roots: [],
+      defaultRoot: "",
+      currentPath: "",
+      parentPath: "",
+      mode: "existing",
+      scope: "root",
+      selectedPath: "",
+      autoFilledName: "",
+      searchTimer: null,
+    }};
+
+    function rootShortLabel(p) {{
+      if (!p) return "~";
+      const parts = p.split("/").filter(Boolean);
+      return parts.length ? parts[parts.length - 1] : p;
+    }}
+
+    function updateNewFolderPreview() {{
+      const root = projBrowser.defaultRoot || projBrowser.currentPath || "";
+      const folder = document.getElementById("new-proj-folder-name").value.trim();
+      const cleanFolder = folder.replace(/^\\/+|\\/+$/g, "");
+      const sep = root.endsWith("/") ? "" : "/";
+      document.getElementById("proj-new-root-preview").textContent = root || "~";
+      document.getElementById("proj-new-path-preview").textContent = cleanFolder ? `${{root}}${{sep}}${{cleanFolder}}` : `${{root}}${{sep}}<name>`;
+    }}
+
+    function renderProjectRoots() {{
+      const box = document.getElementById("proj-roots-list");
+      box.innerHTML = "";
+      for (const r of projBrowser.roots) {{
+        const chip = document.createElement("div");
+        chip.className = "root-chip" + (r === projBrowser.defaultRoot ? " active" : "");
+        chip.title = r;
+
+        const label = document.createElement("span");
+        label.textContent = "📁 " + rootShortLabel(r);
+        label.addEventListener("click", async () => {{
+          await selectProjectRoot(r);
+        }});
+        chip.appendChild(label);
+
+        if (projBrowser.roots.length > 1) {{
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "root-chip-del";
+          del.textContent = "×";
+          del.title = "Remove root";
+          del.addEventListener("click", async (e) => {{
+            e.stopPropagation();
+            await mutateProjectRoot("remove", r);
+          }});
+          chip.appendChild(del);
+        }}
+        box.appendChild(chip);
+      }}
+      updateNewFolderPreview();
+    }}
+
+    async function loadProjectRoots(refreshDirs = true) {{
+      try {{
+        const res = await apiFetch("/api/settings/project-roots");
+        projBrowser.roots = res.roots || [];
+        projBrowser.defaultRoot = res.default_root || projBrowser.roots[0] || "";
+        if (!projBrowser.currentPath) {{
+          projBrowser.currentPath = projBrowser.defaultRoot;
+        }}
+        renderProjectRoots();
+        if (refreshDirs) await loadDirBrowser();
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }}
+    }}
+
+    async function selectProjectRoot(rootPath) {{
+      try {{
+        const res = await apiFetch("/api/settings/project-roots", {{
+          method: "POST",
+          body: JSON.stringify({{ action: "select", path: rootPath }}),
+        }});
+        projBrowser.roots = res.roots || [];
+        projBrowser.defaultRoot = res.default_root || rootPath;
+        projBrowser.currentPath = projBrowser.defaultRoot;
+        renderProjectRoots();
+        if (projBrowser.mode === "existing") await loadDirBrowser();
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }}
+    }}
+
+    async function mutateProjectRoot(action, rootPath) {{
+      try {{
+        const res = await apiFetch("/api/settings/project-roots", {{
+          method: "POST",
+          body: JSON.stringify({{ action, path: rootPath }}),
+        }});
+        projBrowser.roots = res.roots || [];
+        projBrowser.defaultRoot = res.default_root || projBrowser.roots[0] || "";
+        if (action === "add") projBrowser.currentPath = projBrowser.defaultRoot;
+        renderProjectRoots();
+        if (projBrowser.mode === "existing") await loadDirBrowser();
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }}
+    }}
+
+    function renderDirBrowserList(dirs, emptyMsg) {{
+      const listEl = document.getElementById("proj-dir-list");
+      listEl.innerHTML = "";
+      if (!dirs || !dirs.length) {{
+        const empty = document.createElement("div");
+        empty.className = "dir-empty";
+        empty.textContent = emptyMsg || "No matching folders";
+        listEl.appendChild(empty);
         return;
       }}
+      for (const d of dirs) {{
+        const row = document.createElement("div");
+        row.className = "dir-item" + (d.path === projBrowser.selectedPath ? " selected" : "");
+
+        const main = document.createElement("div");
+        main.className = "dir-item-main";
+
+        const title = document.createElement("div");
+        title.className = "dir-item-title";
+        const icon = document.createElement("span");
+        icon.textContent = "📁";
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "dir-item-name";
+        nameSpan.textContent = d.name;
+        title.appendChild(icon);
+        title.appendChild(nameSpan);
+
+        if (d.is_registered) {{
+          const b = document.createElement("span");
+          b.className = "dir-badge registered";
+          b.textContent = "added";
+          title.appendChild(b);
+        }} else if (d.is_git) {{
+          const b = document.createElement("span");
+          b.className = "dir-badge";
+          b.textContent = "git";
+          title.appendChild(b);
+        }}
+        main.appendChild(title);
+
+        if (projBrowser.scope === "global" || d.rel_path) {{
+          const sub = document.createElement("div");
+          sub.className = "dir-item-sub";
+          sub.textContent = d.rel_path || d.parent || d.path;
+          main.appendChild(sub);
+        }}
+
+        row.appendChild(main);
+
+        const enterBtn = document.createElement("button");
+        enterBtn.type = "button";
+        enterBtn.className = "dir-enter-btn";
+        enterBtn.textContent = "›";
+        enterBtn.title = "Open folder";
+        enterBtn.addEventListener("click", async (e) => {{
+          e.stopPropagation();
+          projBrowser.currentPath = d.path;
+          if (projBrowser.scope === "global") {{
+            setDirSearchScope("root", false);
+          }}
+          document.getElementById("proj-dir-search").value = "";
+          await loadDirBrowser();
+        }});
+        row.appendChild(enterBtn);
+
+        row.addEventListener("click", () => {{
+          projBrowser.selectedPath = d.path;
+          const nameInput = document.getElementById("new-proj-name");
+          const pathInput = document.getElementById("new-proj-path");
+          pathInput.value = d.path;
+          if (!nameInput.value.trim() || nameInput.value.trim() === projBrowser.autoFilledName) {{
+            nameInput.value = d.name;
+            projBrowser.autoFilledName = d.name;
+          }}
+          for (const el of listEl.querySelectorAll(".dir-item")) el.classList.remove("selected");
+          row.classList.add("selected");
+        }});
+
+        listEl.appendChild(row);
+      }}
+    }}
+
+    async function loadDirBrowser() {{
+      const q = document.getElementById("proj-dir-search").value.trim();
+      const crumbBar = document.getElementById("proj-crumb-bar");
+      if (projBrowser.scope === "global") {{
+        crumbBar.style.display = "none";
+        if (!q) {{
+          renderDirBrowserList([], "Type a folder name to search across Mac...");
+          return;
+        }}
+      }} else {{
+        crumbBar.style.display = "flex";
+      }}
+
+      const params = new URLSearchParams();
+      if (projBrowser.currentPath) params.set("path", projBrowser.currentPath);
+      if (q) params.set("q", q);
+      if (projBrowser.scope === "global") params.set("scope", "global");
+      else if (q) params.set("scope", "root");
+
+      try {{
+        const res = await apiFetch(`/api/fs/dirs?${{params.toString()}}`);
+        if (projBrowser.scope !== "global") {{
+          projBrowser.currentPath = res.path || projBrowser.currentPath;
+          projBrowser.parentPath = res.parent || "";
+          document.getElementById("proj-cur-path").textContent = projBrowser.currentPath || "~";
+          document.getElementById("btn-dir-up").disabled = !projBrowser.parentPath;
+        }}
+        renderDirBrowserList(res.dirs || [], q ? "No matching folders found" : "No subdirectories");
+      }} catch (err) {{
+        if (err.message !== "Authentication required") {{
+          renderDirBrowserList([], err.message || "Failed to list folders");
+        }}
+      }}
+    }}
+
+    function setProjFormMode(mode) {{
+      projBrowser.mode = mode === "new" ? "new" : "existing";
+      for (const btn of document.querySelectorAll("#proj-mode-tabs .seg-tab")) {{
+        btn.classList.toggle("active", btn.dataset.mode === projBrowser.mode);
+      }}
+      document.getElementById("proj-existing-panel").style.display = projBrowser.mode === "existing" ? "flex" : "none";
+      document.getElementById("proj-new-panel").style.display = projBrowser.mode === "new" ? "flex" : "none";
+      document.getElementById("btn-new-proj-create").textContent = projBrowser.mode === "new" ? "Create & Open Project" : "Add Project";
+      if (projBrowser.mode === "new") updateNewFolderPreview();
+    }}
+
+    function setDirSearchScope(scope, triggerLoad = true) {{
+      projBrowser.scope = scope === "global" ? "global" : "root";
+      for (const btn of document.querySelectorAll(".scope-btn")) {{
+        btn.classList.toggle("active", btn.dataset.scope === projBrowser.scope);
+      }}
+      document.getElementById("proj-dir-search").placeholder =
+        projBrowser.scope === "global" ? "Search folder name across Mac..." : "Search inside current root...";
+      if (triggerLoad) loadDirBrowser();
+    }}
+
+    document.getElementById("btn-new-proj-toggle").addEventListener("click", () => {{
+      const f = document.getElementById("new-proj-form");
+      const opening = f.style.display === "none";
+      f.style.display = opening ? "block" : "none";
+      if (opening) loadProjectRoots(true);
+    }});
+    document.getElementById("btn-new-proj-close").addEventListener("click", () => {{
+      document.getElementById("new-proj-form").style.display = "none";
+    }});
+    document.getElementById("btn-add-root-toggle").addEventListener("click", () => {{
+      const row = document.getElementById("add-root-row");
+      row.style.display = row.style.display === "none" ? "flex" : "none";
+    }});
+    document.getElementById("btn-add-root-save").addEventListener("click", async () => {{
+      const input = document.getElementById("new-root-path-input");
+      const val = input.value.trim();
+      if (!val) {{
+        toast("Enter a root directory path");
+        return;
+      }}
+      await mutateProjectRoot("add", val);
+      input.value = "";
+      document.getElementById("add-root-row").style.display = "none";
+      toast("Workspace root added");
+    }});
+    document.getElementById("btn-pin-cur-root").addEventListener("click", async () => {{
+      if (!projBrowser.currentPath) return;
+      await mutateProjectRoot("add", projBrowser.currentPath);
+      toast("Pinned current folder as root");
+    }});
+    document.getElementById("btn-dir-up").addEventListener("click", () => {{
+      if (!projBrowser.parentPath) return;
+      projBrowser.currentPath = projBrowser.parentPath;
+      document.getElementById("proj-dir-search").value = "";
+      loadDirBrowser();
+    }});
+    for (const btn of document.querySelectorAll("#proj-mode-tabs .seg-tab")) {{
+      btn.addEventListener("click", () => setProjFormMode(btn.dataset.mode));
+    }}
+    for (const btn of document.querySelectorAll(".scope-btn")) {{
+      btn.addEventListener("click", () => setDirSearchScope(btn.dataset.scope, true));
+    }}
+    document.getElementById("proj-dir-search").addEventListener("input", () => {{
+      clearTimeout(projBrowser.searchTimer);
+      projBrowser.searchTimer = setTimeout(() => loadDirBrowser(), 220);
+    }});
+    document.getElementById("new-proj-folder-name").addEventListener("input", updateNewFolderPreview);
+
+    document.getElementById("btn-new-proj-create").addEventListener("click", async () => {{
+      const initRule = !!document.getElementById("new-proj-init").checked;
+      let name = "";
+      let path = "";
+      let createDir = false;
+
+      if (projBrowser.mode === "new") {{
+        const folder = document.getElementById("new-proj-folder-name").value.trim().replace(/^\\/+|\\/+$/g, "");
+        const root = projBrowser.defaultRoot || projBrowser.currentPath || "";
+        if (!folder || !root) {{
+          toast("Select a workspace root and enter a folder name");
+          return;
+        }}
+        if (folder.includes("/") || folder === "." || folder === "..") {{
+          toast("Enter a single folder name without slashes");
+          return;
+        }}
+        name = folder;
+        const sep = root.endsWith("/") ? "" : "/";
+        path = `${{root}}${{sep}}${{folder}}`;
+        createDir = true;
+      }} else {{
+        name = document.getElementById("new-proj-name").value.trim();
+        path = document.getElementById("new-proj-path").value.trim();
+        if (!name || !path) {{
+          toast("Select a folder or enter both project name and path");
+          return;
+        }}
+      }}
+
       try {{
         await apiFetch("/api/projects", {{
           method: "POST",
-          body: JSON.stringify({{ name, path, init_rule: initRule }}),
+          body: JSON.stringify({{ name, path, init_rule: initRule, create_dir: createDir }}),
         }});
         document.getElementById("new-proj-name").value = "";
         document.getElementById("new-proj-path").value = "";
+        document.getElementById("new-proj-folder-name").value = "";
+        projBrowser.selectedPath = "";
+        projBrowser.autoFilledName = "";
         document.getElementById("new-proj-form").style.display = "none";
         state.activeProject = name;
-        toast(`Created project ${{name}}`);
+        toast(`Added project ${{name}}`);
         await refreshState();
       }} catch (err) {{
         if (err.message !== "Authentication required") toast(err.message);
