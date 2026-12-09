@@ -964,3 +964,76 @@ async def test_web_ui_usage_endpoint_reports_used_and_remaining_quota(
             assert bad["quota"]["available"] is False and bad["quota"]["groups"] == []
     finally:
         await web_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_web_ui_reply_meta_persists_model_effort_tokens_and_quota(
+    web_bot: AgyTelegramBot,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    proj_dir = tmp_path / "demoapp"
+    proj_dir.mkdir()
+    web_bot.session_manager.create_project(100, "demoapp", str(proj_dir))
+    web_bot.session_manager.set_model(100, "claude-sonnet-5-5-medium")
+    web_bot.session_manager.set_effort(100, "high")
+
+    async def fake_readonly(agy_bin, slash_cmd):
+        return {"command": {"data": {"groups": [
+            {"name": "Gemini Models", "buckets": [
+                {"name": "Weekly Limit Remaining", "remaining_fraction": 0.90},
+                {"name": "Five Hour Limit Remaining", "remaining_fraction": 0.80},
+            ]},
+            {"name": "Claude and GPT models", "buckets": [
+                {"name": "Weekly Limit Remaining", "remaining_fraction": 0.24},
+                {"name": "Five Hour Limit Remaining", "remaining_fraction": 0.47},
+            ]},
+        ]}}}
+
+    monkeypatch.setattr("gateway.web_ui._run_agy_readonly_cmd", fake_readonly)
+
+    async def mock_stream(self, prompt, **kwargs):
+        yield AgyEvent(type="init", conversation_id="conv-meta-1")
+        yield AgyEvent(
+            type="result",
+            response="Reply with quota metadata.",
+            duration_seconds=0.3,
+            usage={"total_tokens": 12500},
+        )
+
+    monkeypatch.setattr(AgyBridge, "run_streaming", mock_stream)
+
+    port = await web_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            async with client.post(f"{base_url}/api/auth", json={"token": "test-secret-token"}) as resp:
+                assert resp.status == 200
+
+            async with client.post(
+                f"{base_url}/api/chat/send",
+                json={"project": "demoapp", "prompt": "Check meta"},
+            ) as resp:
+                assert resp.status == 200
+                raw_sse = await resp.text()
+
+            events = []
+            for block in raw_sse.strip().split("\n\n"):
+                for line in block.splitlines():
+                    if line.startswith("data: "):
+                        events.append(json.loads(line[6:]))
+            done_ev = [e for e in events if e["type"] == "done"][0]
+            meta = done_ev["meta"]
+            assert meta["model"] == "claude-sonnet-5-5-medium"
+            assert meta["effort"] == "high"
+            assert meta["tokens"] == 12500
+            assert meta["conv_tokens"] >= 12500
+            assert meta["quota_5h"] == 47.0
+            assert meta["quota_5d"] == 24.0
+
+            async with client.get(f"{base_url}/api/chat/history?project=demoapp") as resp:
+                hist = await resp.json()
+            asst_msg = [m for m in hist["messages"] if m["role"] == "assistant"][-1]
+            assert asst_msg["meta"] == meta
+    finally:
+        await web_bot.web_ui.stop()

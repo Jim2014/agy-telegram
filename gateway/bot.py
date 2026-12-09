@@ -196,6 +196,8 @@ class AgyTelegramBot:
             token=getattr(config, "web_ui_token", ""),
             token_file=web_tok_file,
         )
+        if self.config.web_ui_enabled:
+            self.core.set_quota_fetcher(self.web_ui.get_model_quota_summary)
 
     async def _on_core_event(self, event: Dict[str, Any]) -> None:
         """Handle EventBus notifications for Web-to-Telegram synchronization."""

@@ -114,7 +114,12 @@ class GatewayCore:
         self._live_turns: Dict[str, Dict[str, Any]] = {}
         self._closed_turn_ids: List[str] = []
         self._seen_live_event_ids: List[str] = []
+        self._quota_fetcher: Optional[Callable[[Optional[str]], Any]] = None
         self.event_bus.add_listener(self._on_live_turn_event)
+
+    def set_quota_fetcher(self, fetcher: Optional[Callable[[Optional[str]], Any]]) -> None:
+        """Register an optional async callback returning quota_5h/quota_5d for a model."""
+        self._quota_fetcher = fetcher
 
     async def _on_live_turn_event(self, event: Dict[str, Any]) -> None:
         """Keep server-side live_turn snapshots updated from EventBus events."""
@@ -358,6 +363,7 @@ class GatewayCore:
         actions: Optional[List[Dict[str, Any]]] = None,
         voice: Optional[Dict[str, Any]] = None,
         tools: Optional[List[str]] = None,
+        meta: Optional[Dict[str, Any]] = None,
         duration_ms: float = 0.0,
         tokens: int = 0,
         status: str = "completed",
@@ -377,6 +383,7 @@ class GatewayCore:
             actions=actions,
             voice=voice,
             tools=tools,
+            meta=meta,
             duration_ms=duration_ms,
             tokens=tokens,
             status=status,
@@ -396,6 +403,7 @@ class GatewayCore:
                 "voice": voice or {},
                 "duration_seconds": round(float(duration_ms or 0.0) / 1000.0, 2),
                 "tokens": int(tokens or 0),
+                "meta": meta or {},
                 "conversation_id": conversation_id,
             },
         )
@@ -993,12 +1001,30 @@ class GatewayCore:
                 else {}
             )
 
+            turn_tokens = int(usage_stats.get("total_tokens") or 0)
             self.session_manager.record_turn_stats(
                 chat_id=chat_id,
                 turn_tokens=usage_stats.get("total_tokens"),
                 turn_thinking=usage_stats.get("thinking_tokens"),
                 turn_duration=dur_sec,
             )
+            active_stats = self.session_manager.get_active_stats(chat_id)
+            reply_meta: Dict[str, Any] = {
+                "model": effective_model or "default",
+                "effort": effective_effort or "default",
+                "tokens": turn_tokens,
+                "conv_tokens": int(active_stats.get("total_tokens") or 0),
+            }
+            if self._quota_fetcher is not None:
+                try:
+                    q_summary = await asyncio.wait_for(self._quota_fetcher(effective_model), timeout=4.0)
+                    if isinstance(q_summary, dict):
+                        if q_summary.get("quota_5h") is not None:
+                            reply_meta["quota_5h"] = q_summary["quota_5h"]
+                        if q_summary.get("quota_5d") is not None:
+                            reply_meta["quota_5d"] = q_summary["quota_5d"]
+                except Exception as qe:
+                    logger.debug("Quota fetch for reply meta skipped: %s", qe)
 
             assistant_msg_id: Optional[int] = None
             if clean_reply:
@@ -1013,8 +1039,9 @@ class GatewayCore:
                     actions=actions_dicts,
                     voice=voice_dict,
                     tools=tools_used,
+                    meta=reply_meta,
                     duration_ms=dur_sec * 1000.0,
-                    tokens=int(usage_stats.get("total_tokens") or 0),
+                    tokens=turn_tokens,
                     status="error" if turn_status == "ERROR" else "completed",
                     user_prompt=prompt,
                 )
@@ -1027,6 +1054,7 @@ class GatewayCore:
                 "actions": actions_dicts,
                 "message_id": assistant_msg_id,
                 "voice": voice_dict,
+                "meta": reply_meta,
             }
 
         except Exception as e:

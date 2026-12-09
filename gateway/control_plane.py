@@ -120,6 +120,7 @@ class ControlPlaneDB:
                     actions_json TEXT NOT NULL DEFAULT '[]',
                     voice_json TEXT NOT NULL DEFAULT '{}',
                     tools_json TEXT NOT NULL DEFAULT '[]',
+                    meta_json TEXT NOT NULL DEFAULT '{}',
                     duration_ms REAL NOT NULL DEFAULT 0,
                     tokens INTEGER NOT NULL DEFAULT 0,
                     status TEXT NOT NULL DEFAULT 'completed',
@@ -137,6 +138,9 @@ class ControlPlaneDB:
                 );
                 """
             )
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(messages)").fetchall()}
+            if "meta_json" not in cols:
+                conn.execute("ALTER TABLE messages ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
         _chmod_0600(self.db_path)
 
     def get_setting(self, key: str, default: str = "") -> str:
@@ -202,6 +206,7 @@ class ControlPlaneDB:
             ("actions_json", "actions", []),
             ("voice_json", "voice", {}),
             ("tools_json", "tools", []),
+            ("meta_json", "meta", {}),
         ):
             try:
                 d[out_key] = json.loads(d.get(json_col) or json.dumps(default_val))
@@ -657,6 +662,7 @@ class ControlPlaneDB:
         actions: Optional[List[Dict[str, Any]]] = None,
         voice: Optional[Dict[str, Any]] = None,
         tools: Optional[List[str]] = None,
+        meta: Optional[Dict[str, Any]] = None,
         duration_ms: float = 0.0,
         tokens: int = 0,
         status: str = "completed",
@@ -674,9 +680,9 @@ class ControlPlaneDB:
                 """
                 INSERT INTO messages (
                     project, chat_id, conversation_id, turn_id, role, source,
-                    content, raw_content, reports_json, actions_json, voice_json, tools_json,
+                    content, raw_content, reports_json, actions_json, voice_json, tools_json, meta_json,
                     duration_ms, tokens, status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     pname,
@@ -691,6 +697,7 @@ class ControlPlaneDB:
                     json.dumps(actions or [], ensure_ascii=False),
                     json.dumps(voice or {}, ensure_ascii=False),
                     json.dumps(tools or [], ensure_ascii=False),
+                    json.dumps(meta or {}, ensure_ascii=False),
                     float(duration_ms or 0.0),
                     int(tokens or 0),
                     (status or "completed").strip().lower(),

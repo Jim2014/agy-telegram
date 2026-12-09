@@ -758,6 +758,26 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       font-weight: 700;
       font-size: 13px;
     }}
+    .msg-meta-bar {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 8px;
+      margin-top: 6px;
+      padding-top: 5px;
+      border-top: 1px dashed var(--border);
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.3;
+    }}
+    .meta-kv {{
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      white-space: nowrap;
+    }}
+    .meta-kv.warn {{ color: #f59e0b; font-weight: 600; }}
+    .meta-kv.crit {{ color: #ef4444; font-weight: 600; }}
     .msg-attachments {{
       display: flex;
       flex-wrap: wrap;
@@ -1322,6 +1342,34 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       return `<div class="action-chips">${{btns}}</div>`;
     }}
 
+    function renderReplyMetaHtml(meta) {{
+      if (!meta || typeof meta !== "object") return "";
+      const hasAny = meta.model || meta.effort || meta.tokens !== undefined || meta.conv_tokens !== undefined || meta.quota_5h !== undefined || meta.quota_5d !== undefined;
+      if (!hasAny) return "";
+      const parts = [];
+      if (meta.model) {{
+        parts.push(`<span class="meta-kv" title="Model">🤖 ${{esc(meta.model)}}</span>`);
+      }}
+      if (meta.effort) {{
+        parts.push(`<span class="meta-kv" title="Reasoning effort">🧠 ${{esc(meta.effort)}}</span>`);
+      }}
+      const tokVal = meta.tokens !== undefined && meta.tokens !== null ? Number(meta.tokens) : null;
+      const convTok = meta.conv_tokens !== undefined && meta.conv_tokens !== null ? Number(meta.conv_tokens) : null;
+      if (convTok !== null || tokVal !== null) {{
+        const shown = (convTok !== null && convTok > 0) ? convTok : (tokVal || 0);
+        const title = convTok !== null ? `Conversation: ${{convTok.toLocaleString()}} · Turn: ${{(tokVal || 0).toLocaleString()}}` : "Tokens used";
+        parts.push(`<span class="meta-kv" title="${{esc(title)}}">🪙 ${{esc(fmtCompactNum(shown))}}</span>`);
+      }}
+      const qCls = (v) => (Number(v) <= 10 ? "crit" : (Number(v) <= 30 ? "warn" : ""));
+      if (meta.quota_5h !== undefined && meta.quota_5h !== null) {{
+        parts.push(`<span class="meta-kv ${{qCls(meta.quota_5h)}}" title="5-hour quota remaining">⏱️ 5h ${{esc(meta.quota_5h)}}%</span>`);
+      }}
+      if (meta.quota_5d !== undefined && meta.quota_5d !== null) {{
+        parts.push(`<span class="meta-kv ${{qCls(meta.quota_5d)}}" title="5-day quota remaining">📅 5d ${{esc(meta.quota_5d)}}%</span>`);
+      }}
+      return parts.length ? `<div class="msg-meta-bar">${{parts.join("")}}</div>` : "";
+    }}
+
     function renderVoiceFootHtml(msgId) {{
       if (!msgId) return "";
       const safeId = Number(msgId);
@@ -1804,6 +1852,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             ? `<details class="tool-details"><summary>⚙️ ${{m.tools.length}} tool step${{m.tools.length === 1 ? "" : "s"}}</summary><div class="tool-log">${{m.tools.map((t) => `<div>${{esc(t)}}</div>`).join("")}}</div></details>`
             : "";
           const actionsHtml = m.role === "assistant" ? renderActionChipsHtml(m.actions) : "";
+          const metaHtml = m.role === "assistant" ? renderReplyMetaHtml(m.meta) : "";
           const voiceHtml = m.role === "assistant" ? renderVoiceFootHtml(m.id) : "";
           return `
             <div class="msg ${{m.role === "user" ? "user" : "assistant"}}">
@@ -1814,6 +1863,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               ${{toolsHtml}}
               <div class="msg-body">${{renderMarkdown(m.text)}}</div>
               ${{actionsHtml}}
+              ${{metaHtml}}
               ${{voiceHtml}}
             </div>
           `;
@@ -2048,6 +2098,10 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               const actsHtml = renderActionChipsHtml(ev.actions);
               if (actsHtml) {{
                 liveBubble.insertAdjacentHTML("beforeend", actsHtml);
+              }}
+              const metaBar = renderReplyMetaHtml(ev.meta);
+              if (metaBar) {{
+                liveBubble.insertAdjacentHTML("beforeend", metaBar);
               }}
               const vFoot = renderVoiceFootHtml(ev.message_id);
               if (vFoot) {{

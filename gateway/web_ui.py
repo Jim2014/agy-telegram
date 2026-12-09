@@ -1490,6 +1490,54 @@ class WebUIServer:
             "available": bool(groups) or credits is not None,
         }
 
+    @staticmethod
+    def _pick_model_quota_summary(quota: Dict[str, Any], model: Optional[str] = None) -> Dict[str, Any]:
+        """Extract 5h and 5d/weekly remaining percentages for the active model group."""
+        groups = quota.get("groups") or []
+        if not groups:
+            return {}
+        m_low = (model or "").strip().lower()
+        chosen = groups[0]
+        if any(k in m_low for k in ("claude", "gpt", "o1", "o3", "o4")):
+            for g in groups:
+                g_low = str(g.get("name") or "").lower()
+                if "claude" in g_low or "gpt" in g_low:
+                    chosen = g
+                    break
+        elif "gemini" in m_low:
+            for g in groups:
+                if "gemini" in str(g.get("name") or "").lower():
+                    chosen = g
+                    break
+
+        out: Dict[str, Any] = {}
+        for b in chosen.get("buckets") or []:
+            b_low = str(b.get("name") or "").lower()
+            rem = b.get("remaining_pct")
+            if rem is None:
+                continue
+            if any(k in b_low for k in ("five", "5h", "5-hour", "hour")):
+                out["quota_5h"] = rem
+            elif any(k in b_low for k in ("week", "5d", "5-day", "day")):
+                out["quota_5d"] = rem
+        return out
+
+    async def get_model_quota_summary(self, model: Optional[str] = None) -> Dict[str, Any]:
+        """Return cached (or freshly queried) 5h and 5d quota percentages for a model."""
+        now = time.time()
+        cached = self._quota_cache
+        if cached is not None and now - cached[0] < QUOTA_CACHE_TTL_SECONDS:
+            quota = cached[1]
+        else:
+            agy_bin = self.bot.config.get_resolved_agy_bin()
+            usage_data = await _run_agy_readonly_cmd(agy_bin, "/usage")
+            quota = self._parse_quota(usage_data, None)
+            if quota["available"]:
+                self._quota_cache = (now, quota)
+            elif cached is not None:
+                quota = cached[1]
+        return self._pick_model_quota_summary(quota, model=model)
+
     async def _handle_usage(self, request: web.Request) -> web.Response:
         """Quota (used/remaining), AI credits, and active-session usage for the Usage page."""
         denied = self._require_auth_or_401(request)

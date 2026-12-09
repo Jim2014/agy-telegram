@@ -247,6 +247,10 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 assert await assistant_msg.locator("pre code").filter(has_text="print(42)").count() == 1
                 assert await assistant_msg.locator(".file-chip").filter(has_text="demo.py").count() == 1
                 assert await assistant_msg.locator(".action-chip").filter(has_text="Run Smoke Check").count() == 1
+                meta_bar = assistant_msg.locator(".msg-meta-bar")
+                await meta_bar.wait_for(state="visible", timeout=5000)
+                meta_txt = await meta_bar.inner_text()
+                assert "🤖" in meta_txt and "🧠" in meta_txt and "🪙" in meta_txt
                 details_open = await assistant_msg.locator("details.tool-details").evaluate("el => el.open")
                 assert details_open is False
 
