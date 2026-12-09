@@ -406,3 +406,105 @@ async def test_web_ui_privacy_mode_toggle_persists_and_sends_link_only_to_telegr
                 assert resp.status == 400
     finally:
         await web_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_web_ui_session_settings_usage_reset_and_project_crud(
+    web_bot: AgyTelegramBot,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    proj_dir = tmp_path / "demoapp"
+    proj_dir.mkdir()
+    web_bot.session_manager.create_project(100, "demoapp", str(proj_dir))
+    web_bot.control_plane.register_project("demoapp", str(proj_dir), chat_id=100)
+    web_bot.session_manager.set_conversation_id(100, "conv-existing-1")
+    web_bot.session_manager.record_turn_stats(100, turn_tokens=120, turn_duration=2.5)
+
+    async def fake_fetch_models(agy_bin=None, force_refresh=False, timeout=6.0):
+        return [
+            {"id": "gemini-flash", "label": "Gemini Flash"},
+            {"id": "gemini-pro", "label": "Gemini Pro"},
+        ]
+
+    monkeypatch.setattr("gateway.web_ui.fetch_agy_models", fake_fetch_models)
+
+    port = await web_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            async with client.post(f"{base_url}/api/auth", json={"token": "test-secret-token"}) as resp:
+                assert resp.status == 200
+
+            # 1. Model list discovery
+            async with client.get(f"{base_url}/api/models") as resp:
+                assert resp.status == 200
+                mdata = await resp.json()
+                assert [m["id"] for m in mdata["models"]] == ["gemini-flash", "gemini-pro"]
+
+            # 2. Update session knobs silently (no Telegram chat spam)
+            async with client.post(
+                f"{base_url}/api/settings/session",
+                json={
+                    "model": "gemini-pro",
+                    "effort": "low",
+                    "permission_preset": "turbo",
+                    "busy_mode": "queue",
+                },
+            ) as resp:
+                assert resp.status == 200
+                sdata = await resp.json()
+                assert sdata["usage"]["model"] == "gemini-pro"
+                assert sdata["usage"]["effort"] == "low"
+                assert sdata["usage"]["permission_preset"] == "turbo"
+                assert sdata["usage"]["busy_mode"] == "queue"
+                assert sdata["usage"]["turns"] == 1
+                assert sdata["usage"]["tokens"] == 120
+
+            sess = web_bot.session_manager.get_session(100)
+            assert sess.model == "gemini-pro"
+            assert sess.effort == "low"
+            assert sess.get_permission_preset("demoapp") == "turbo"
+            assert sess.busy_mode == "queue"
+            web_bot.client.send_message.assert_not_called()
+
+            # Invalid effort / permission returns 400
+            async with client.post(f"{base_url}/api/settings/session", json={"effort": "ultra"}) as resp:
+                assert resp.status == 400
+            async with client.post(f"{base_url}/api/settings/session", json={"permission_preset": "root"}) as resp:
+                assert resp.status == 400
+
+            # 3. Reset conversation
+            async with client.post(f"{base_url}/api/chat/reset", json={}) as resp:
+                assert resp.status == 200
+                rdata = await resp.json()
+                assert rdata["usage"]["turns"] == 0
+            assert web_bot.session_manager.get_session(100).conversation_id is None
+
+            # 4. Create & Delete project
+            new_dir = tmp_path / "newapp"
+            new_dir.mkdir()
+            async with client.post(
+                f"{base_url}/api/projects",
+                json={"name": "newapp", "path": str(new_dir), "init_rule": True},
+            ) as resp:
+                assert resp.status == 200
+                cdata = await resp.json()
+                assert cdata["project"]["name"] == "newapp"
+            assert (new_dir / ".agents" / "rules" / "agy-bus.md").is_file()
+
+            # Non-existent directory rejected cleanly
+            async with client.post(
+                f"{base_url}/api/projects",
+                json={"name": "badapp", "path": str(tmp_path / "missing_dir")},
+            ) as resp:
+                assert resp.status == 400
+
+            async with client.delete(f"{base_url}/api/projects/newapp") as resp:
+                assert resp.status == 200
+                assert (await resp.json())["deleted"] == "newapp"
+            assert "newapp" not in web_bot.session_manager.get_session(100).projects
+            assert web_bot.control_plane.get_project("newapp") is None
+            web_bot.client.send_message.assert_not_called()
+    finally:
+        await web_bot.web_ui.stop()

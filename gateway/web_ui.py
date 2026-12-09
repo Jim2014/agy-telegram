@@ -22,6 +22,7 @@ import aiohttp
 from aiohttp import web
 
 from gateway.lan_media import _normalize_public_host, detect_lan_ip, detect_tailscale_ip
+from gateway.ui_keyboards import fetch_agy_models
 from gateway.web_ui_template import render_web_ui_spa
 
 logger = logging.getLogger(__name__)
@@ -193,6 +194,9 @@ class WebUIServer:
         app.router.add_post("/api/auth", self._handle_auth)
         app.router.add_get("/api/events", self._handle_events_sse)
         app.router.add_get("/api/state", self._handle_get_state)
+        app.router.add_get("/api/models", self._handle_models)
+        app.router.add_post("/api/projects", self._handle_project_create)
+        app.router.add_delete("/api/projects/{name}", self._handle_project_delete)
         app.router.add_post("/api/projects/{name}/status", self._handle_project_status)
         app.router.add_post("/api/projects/{name}/role", self._handle_project_role)
         app.router.add_post("/api/projects/{name}/init-rule", self._handle_project_init_rule)
@@ -205,10 +209,12 @@ class WebUIServer:
         app.router.add_post("/api/chat/send", self._handle_chat_send)
         app.router.add_post("/api/chat/steer", self._handle_chat_steer)
         app.router.add_post("/api/chat/stop", self._handle_chat_stop)
+        app.router.add_post("/api/chat/reset", self._handle_chat_reset)
         app.router.add_get("/api/reports", self._handle_reports_list)
         app.router.add_get("/reports/{filename}", self._handle_report_file)
         app.router.add_get("/api/logs", self._handle_logs)
         app.router.add_post("/api/settings/telegram-sync", self._handle_set_telegram_sync)
+        app.router.add_post("/api/settings/session", self._handle_set_session)
         return app
 
     async def start(self) -> int:
@@ -361,12 +367,16 @@ class WebUIServer:
             else {}
         )
 
+        usage = self.bot.core.get_session_usage(chat_id) if (chat_id and hasattr(self.bot, "core")) else {}
         return web.json_response({
             "ok": True,
             "chat_id": chat_id,
             "active_project": session.active_project if session else None,
             "model": (session.model if session else None) or getattr(self.bot.config, "default_model", ""),
             "effort": (session.effort if session else None) or getattr(self.bot.config, "default_effort", ""),
+            "permission_preset": usage.get("permission_preset", getattr(self.bot.config, "default_permission_preset", "auto")),
+            "busy_mode": usage.get("busy_mode", "steer"),
+            "usage": usage,
             "busy": bool(session.is_busy) if session else False,
             "live_turn": self.bot.core.get_live_turn((session.active_project or "") if session else ""),
             "telegram_sync_mode": self.bot.core.get_telegram_sync_mode(),
@@ -743,3 +753,109 @@ class WebUIServer:
             "telegram_sync_mode": mode,
             "privacy_mode": mode == "link_only",
         })
+
+    async def _handle_models(self, request: web.Request) -> web.Response:
+        """List available agy models via CLI discovery (with cache & optional ?refresh=1)."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        force = request.query.get("refresh", "").strip() in ("1", "true", "yes")
+        agy_bin = None
+        if hasattr(self.bot.config, "get_resolved_agy_bin"):
+            agy_bin = self.bot.config.get_resolved_agy_bin()
+        models = await fetch_agy_models(agy_bin=agy_bin, force_refresh=force)
+        chat_id = self._default_chat_id()
+        session = self.bot.session_manager.get_session(chat_id) if chat_id else None
+        return web.json_response({
+            "ok": True,
+            "current_model": (session.model if session else None) or getattr(self.bot.config, "default_model", "") or "default",
+            "models": models,
+        })
+
+    async def _handle_set_session(self, request: web.Request) -> web.Response:
+        """Silently update shared SessionManager controls (model, effort, permission_preset, busy_mode)."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        chat_id = self._default_chat_id()
+        if not chat_id:
+            return web.json_response({"ok": False, "error": "No active chat session available"}, status=400)
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"ok": False, "error": "Expected JSON object"}, status=400)
+
+        try:
+            if "model" in body:
+                self.bot.core.set_model(chat_id, body.get("model"), source="web")
+            if "effort" in body:
+                self.bot.core.set_effort(chat_id, body.get("effort"), source="web")
+            if "permission_preset" in body and body.get("permission_preset") is not None:
+                self.bot.core.set_permission_preset(
+                    chat_id,
+                    str(body.get("permission_preset")),
+                    project=body.get("project"),
+                    source="web",
+                )
+            if "busy_mode" in body and body.get("busy_mode") is not None:
+                self.bot.core.set_busy_mode(chat_id, str(body.get("busy_mode")), source="web")
+        except ValueError as e:
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
+
+        return web.json_response({
+            "ok": True,
+            "usage": self.bot.core.get_session_usage(chat_id),
+        })
+
+    async def _handle_chat_reset(self, request: web.Request) -> web.Response:
+        """Reset conversation_id and usage stats for the active project cleanly."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        chat_id = self._default_chat_id()
+        if not chat_id:
+            return web.json_response({"ok": False, "error": "No active chat session"}, status=400)
+        ok, err = await self.bot.core.reset_conversation(chat_id, source="web")
+        if not ok:
+            status = 409 if "running" in err else 400
+            return web.json_response({"ok": False, "error": err}, status=status)
+        return web.json_response({"ok": True, "usage": self.bot.core.get_session_usage(chat_id)})
+
+    async def _handle_project_create(self, request: web.Request) -> web.Response:
+        """Create and register a new project backed by an existing directory."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        chat_id = self._default_chat_id()
+        if not chat_id:
+            return web.json_response({"ok": False, "error": "No active chat session"}, status=400)
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"ok": False, "error": "Expected JSON object"}, status=400)
+        name = str(body.get("name") or "").strip()
+        path = str(body.get("path") or "").strip()
+        init_rule = bool(body.get("init_rule", False))
+        proj, err = self.bot.core.create_project(chat_id, name, path, init_rule=init_rule, source="web")
+        if proj is None:
+            return web.json_response({"ok": False, "error": err}, status=400)
+        return web.json_response({"ok": True, "project": proj})
+
+    async def _handle_project_delete(self, request: web.Request) -> web.Response:
+        """Delete a registered project from SessionManager and ControlPlaneDB."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        chat_id = self._default_chat_id()
+        if not chat_id:
+            return web.json_response({"ok": False, "error": "No active chat session"}, status=400)
+        pname = request.match_info["name"].strip()
+        ok, err = await self.bot.core.delete_project(chat_id, pname, source="web")
+        if not ok:
+            status = 409 if "running" in err else 404
+            return web.json_response({"ok": False, "error": err}, status=status)
+        return web.json_response({"ok": True, "deleted": pname})

@@ -118,11 +118,36 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       top: 100%;
       left: 0;
       right: 0;
+      max-height: calc(100dvh - 60px);
+      overflow-y: auto;
       background: var(--surface);
       border-bottom: 1px solid var(--border);
       box-shadow: 0 10px 24px rgba(0, 0, 0, 0.22);
       padding: 8px 10px 10px;
       z-index: 45;
+    }}
+    .menu-controls-grid {{
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      padding: 8px 0;
+      border-top: 1px solid var(--border);
+    }}
+    .menu-ctrl label {{
+      display: block;
+      font-size: 10.5px;
+      color: var(--muted);
+      margin-bottom: 2px;
+      font-weight: 600;
+    }}
+    .menu-ctrl select {{
+      padding: 5px 7px;
+      font-size: 12px;
+    }}
+    .usage-meta {{
+      font-size: 11px;
+      color: var(--muted);
+      padding: 4px 0 2px;
     }}
     .nav-menu.open {{ display: block; }}
     .nav-menu-list {{
@@ -620,11 +645,45 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         <button type="button" class="menu-item tab-btn" role="tab" id="tab-schedules" aria-selected="false" data-tab="schedules">⏰ Tasks &amp; Digest</button>
         <button type="button" class="menu-item tab-btn" role="tab" id="tab-reports" aria-selected="false" data-tab="reports">📄 Reports &amp; Logs</button>
       </div>
+      <div class="menu-controls-grid">
+        <div class="menu-ctrl">
+          <label for="menu-model-select">Model</label>
+          <select id="menu-model-select"><option value="">Default</option></select>
+        </div>
+        <div class="menu-ctrl">
+          <label for="menu-effort-select">Effort</label>
+          <select id="menu-effort-select">
+            <option value="">Default</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+          </select>
+        </div>
+        <div class="menu-ctrl">
+          <label for="menu-perm-select">Permissions</label>
+          <select id="menu-perm-select">
+            <option value="auto">auto</option>
+            <option value="turbo">turbo</option>
+            <option value="ask">ask</option>
+          </select>
+        </div>
+        <div class="menu-ctrl">
+          <label for="menu-busy-select">When Busy</label>
+          <select id="menu-busy-select">
+            <option value="steer">steer</option>
+            <option value="queue">queue</option>
+          </select>
+        </div>
+      </div>
       <div class="nav-menu-foot">
         <div class="nav-menu-status">
           <span id="global-busy-pill" class="status-pill">Idle</span>
-          <button type="button" class="btn compact" id="btn-refresh-all">🔄 Refresh</button>
+          <div style="display:flex;gap:5px;">
+            <button type="button" class="btn compact" id="btn-chat-reset">🆕 Reset</button>
+            <button type="button" class="btn compact" id="btn-refresh-all">🔄 Refresh</button>
+          </div>
         </div>
+        <div id="menu-usage-meta" class="mono usage-meta">Turns: 0 · Tokens: 0</div>
         <div id="chat-session-meta" class="mono nav-session-meta">-</div>
       </div>
     </nav>
@@ -637,7 +696,22 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       <div class="kpi-grid" id="board-kpis"></div>
       <div class="section-head">
         <h2>Managed Projects</h2>
-        <button type="button" class="btn compact" id="btn-board-refresh">🔄 Refresh</button>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn compact primary" id="btn-new-proj-toggle">➕ New</button>
+          <button type="button" class="btn compact" id="btn-board-refresh">🔄 Refresh</button>
+        </div>
+      </div>
+      <div id="new-proj-form" class="card" style="display:none;">
+        <h2 style="margin-bottom:8px;">➕ New Project</h2>
+        <div class="sched-stack">
+          <input id="new-proj-name" placeholder="Project name (e.g. myapp)" />
+          <input id="new-proj-path" placeholder="Existing directory path (e.g. /path/to/myapp)" />
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
+            <input id="new-proj-init" type="checkbox" style="width:auto;" checked />
+            Install <code>agy-bus.md</code> rule automatically
+          </label>
+          <button type="button" class="btn primary btn-full-mobile" id="btn-new-proj-create">Create Project</button>
+        </div>
       </div>
       <div id="board-projects"></div>
       <div class="section-head">
@@ -1069,6 +1143,41 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         syncSel.value = ["summary", "full", "off"].includes(syncMode) ? syncMode : "off";
       }}
 
+      const usage = res.usage || {{}};
+      const curModel = usage.model && usage.model !== "default" ? usage.model : (res.model || "");
+      const modelSel = document.getElementById("menu-model-select");
+      if (modelSel) {{
+        if (curModel && !Array.from(modelSel.options).some((o) => o.value === curModel)) {{
+          const opt = document.createElement("option");
+          opt.value = curModel;
+          opt.textContent = curModel;
+          modelSel.appendChild(opt);
+        }}
+        modelSel.value = curModel || "";
+      }}
+      const effortSel = document.getElementById("menu-effort-select");
+      if (effortSel) {{
+        const eff = usage.effort && usage.effort !== "default" ? usage.effort : (res.effort || "");
+        effortSel.value = ["low", "medium", "high"].includes(eff) ? eff : "";
+      }}
+      const permSel = document.getElementById("menu-perm-select");
+      if (permSel) {{
+        const perm = usage.permission_preset || res.permission_preset || "auto";
+        permSel.value = ["auto", "turbo", "ask"].includes(perm) ? perm : "auto";
+      }}
+      const busySel = document.getElementById("menu-busy-select");
+      if (busySel) {{
+        const bm = usage.busy_mode || res.busy_mode || "steer";
+        busySel.value = bm === "queue" ? "queue" : "steer";
+      }}
+      const usageEl = document.getElementById("menu-usage-meta");
+      if (usageEl) {{
+        const turns = Number(usage.turns || 0);
+        const tokens = Number(usage.tokens || 0);
+        const dur = Number(usage.duration_seconds || 0).toFixed(1);
+        usageEl.textContent = `Usage (${{usage.active_project || res.active_project || "default"}}): ${{turns}} turns · ${{tokens.toLocaleString()}} tok · ${{dur}}s`;
+      }}
+
       const projects = res.projects || [];
       const schedules = res.schedules || [];
       const events = res.recent_events || [];
@@ -1107,6 +1216,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               ${{p.status !== "stopped" ? `<button type="button" class="btn compact danger" onclick="setProjectStatus('${{esc(p.name)}}', 'stopped')">🛑 Stop</button>` : ""}}
               <button type="button" class="btn compact" onclick="editProjectRole('${{esc(p.name)}}', '${{esc(p.role || "")}}')">🏷️ Role</button>
               <button type="button" class="btn compact" onclick="initProjectRule('${{esc(p.name)}}')">🧩 Rule</button>
+              <button type="button" class="btn compact danger" onclick="deleteProject('${{esc(p.name)}}')">🗑 Delete</button>
             </div>
           </div>
         `;
@@ -1202,6 +1312,16 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         await apiFetch(`/api/projects/${{encodeURIComponent(name)}}/open`, {{ method: "POST", body: "{{}}" }});
       }} catch (err) {{ /* non-fatal if busy */ }}
       setHashRoute("chat", name);
+    }};
+
+    window.deleteProject = async function(name) {{
+      if (!window.confirm(`Delete project '${{name}}' from gateway? (Files on disk remain intact)`)) return;
+      try {{
+        await apiFetch(`/api/projects/${{encodeURIComponent(name)}}`, {{ method: "DELETE" }});
+        toast(`Deleted ${{name}}`);
+        if (state.activeProject === name) state.activeProject = "";
+        await refreshState();
+      }} catch (err) {{ toast(err.message); }}
     }};
 
     window.toggleSchedule = async function(tid) {{
@@ -1571,6 +1691,30 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
     }}
 
+    let modelsLoaded = false;
+    async function loadModelsList(force = false) {{
+      if (modelsLoaded && !force) return;
+      try {{
+        const res = await apiFetch("/api/models" + (force ? "?refresh=1" : ""));
+        const sel = document.getElementById("menu-model-select");
+        if (!sel) return;
+        const cur = res.current_model && res.current_model !== "default" ? res.current_model : "";
+        const models = res.models || [];
+        const opts = ['<option value="">Default</option>'].concat(
+          models.map((m) => `<option value="${{esc(m.id)}}">${{esc(m.label || m.id)}}</option>`)
+        );
+        sel.innerHTML = opts.join("");
+        if (cur && !models.some((m) => m.id === cur)) {{
+          const opt = document.createElement("option");
+          opt.value = cur;
+          opt.textContent = cur;
+          sel.appendChild(opt);
+        }}
+        sel.value = cur;
+        modelsLoaded = true;
+      }} catch (err) {{ /* silent fallback */ }}
+    }}
+
     function setMenuOpen(open) {{
       const menu = document.getElementById("nav-menu");
       const backdrop = document.getElementById("menu-backdrop");
@@ -1579,6 +1723,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       menu.classList.toggle("open", !!open);
       backdrop.classList.toggle("open", !!open);
       btn.setAttribute("aria-expanded", open ? "true" : "false");
+      if (open) {{
+        loadModelsList(false);
+      }}
     }}
 
     document.getElementById("btn-menu-toggle").addEventListener("click", (e) => {{
@@ -1639,6 +1786,72 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     document.getElementById("chat-sync-mode").addEventListener("change", (e) => {{
       const val = e.target.value;
       updateTelegramSyncMode({{ mode: val }}, "Telegram sync: " + val);
+    }});
+
+    async function updateSessionSettings(payload, msg) {{
+      try {{
+        await apiFetch("/api/settings/session", {{
+          method: "POST",
+          body: JSON.stringify(payload),
+        }});
+        toast(msg);
+        await refreshState();
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }}
+    }}
+
+    document.getElementById("menu-model-select").addEventListener("change", (e) => {{
+      updateSessionSettings({{ model: e.target.value || "" }}, "Model: " + (e.target.value || "default"));
+    }});
+    document.getElementById("menu-effort-select").addEventListener("change", (e) => {{
+      updateSessionSettings({{ effort: e.target.value || "" }}, "Effort: " + (e.target.value || "default"));
+    }});
+    document.getElementById("menu-perm-select").addEventListener("change", (e) => {{
+      updateSessionSettings({{ permission_preset: e.target.value }}, "Permissions: " + e.target.value);
+    }});
+    document.getElementById("menu-busy-select").addEventListener("change", (e) => {{
+      updateSessionSettings({{ busy_mode: e.target.value }}, "Busy mode: " + e.target.value);
+    }});
+
+    document.getElementById("btn-chat-reset").addEventListener("click", async () => {{
+      try {{
+        await apiFetch("/api/chat/reset", {{ method: "POST", body: "{{}}" }});
+        setMenuOpen(false);
+        toast("Conversation reset");
+        await refreshState();
+        if (state.activeTab === "chat") loadChatHistory();
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }}
+    }});
+
+    document.getElementById("btn-new-proj-toggle").addEventListener("click", () => {{
+      const f = document.getElementById("new-proj-form");
+      f.style.display = f.style.display === "none" ? "block" : "none";
+    }});
+    document.getElementById("btn-new-proj-create").addEventListener("click", async () => {{
+      const name = document.getElementById("new-proj-name").value.trim();
+      const path = document.getElementById("new-proj-path").value.trim();
+      const initRule = !!document.getElementById("new-proj-init").checked;
+      if (!name || !path) {{
+        toast("Enter both project name and directory path");
+        return;
+      }}
+      try {{
+        await apiFetch("/api/projects", {{
+          method: "POST",
+          body: JSON.stringify({{ name, path, init_rule: initRule }}),
+        }});
+        document.getElementById("new-proj-name").value = "";
+        document.getElementById("new-proj-path").value = "";
+        document.getElementById("new-proj-form").style.display = "none";
+        state.activeProject = name;
+        toast(`Created project ${{name}}`);
+        await refreshState();
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }}
     }});
 
     const chatInputEl = document.getElementById("chat-input");
@@ -1729,7 +1942,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           try {{
             const ev = JSON.parse(msg.data);
             if (!ev || ev.type === "connected") return;
-            if (ev.type === "project.updated" || ev.type === "schedule.updated" || ev.type === "notification" || ev.type === "settings.updated") {{
+            if (ev.type === "project.updated" || ev.type === "schedule.updated" || ev.type === "notification" || ev.type === "settings.updated" || ev.type === "session.updated") {{
               refreshState();
             }} else if (
               ev.type === "turn.start" ||

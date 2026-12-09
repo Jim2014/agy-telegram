@@ -408,6 +408,16 @@ class ControlPlaneDB:
             row = conn.execute("SELECT * FROM projects WHERE name = ?", (clean_name,)).fetchone()
             return self._row_to_project(row) if row else None
 
+    def delete_project(self, name: str) -> bool:
+        """Delete a project registration from ControlPlaneDB."""
+        clean_name = (name or "").strip()
+        if not clean_name:
+            return False
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM projects WHERE name = ?", (clean_name,))
+            conn.commit()
+            return cur.rowcount > 0
+
     def set_project_comm_mode(self, name: str, comm_mode: str) -> Optional[Dict[str, Any]]:
         """Update communication mode ('isolated' | 'mesh') and log control event."""
         norm_mode = (comm_mode or "").strip().lower()

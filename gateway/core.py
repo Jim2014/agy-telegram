@@ -538,6 +538,211 @@ class GatewayCore:
         )
         return True, ""
 
+    def set_model(self, chat_id: int, model: Optional[str], source: str = "web") -> Optional[str]:
+        """Set or clear active model override silently and notify listeners."""
+        clean = (model or "").strip()
+        if clean.lower() in ("", "default", "auto", "clear", "none"):
+            clean_val: Optional[str] = None
+        else:
+            clean_val = clean
+        self.session_manager.set_model(chat_id, clean_val)
+        sess = self.session_manager.get_session(chat_id)
+        self.event_bus.publish(
+            event_type="session.updated",
+            project=sess.active_project or "",
+            chat_id=chat_id,
+            source=source,
+            payload={"model": clean_val or "default"},
+        )
+        return clean_val
+
+    def set_effort(self, chat_id: int, effort: Optional[str], source: str = "web") -> Optional[str]:
+        """Validate and set effort override silently (low | medium | high | default)."""
+        clean = (effort or "").strip().lower()
+        if clean in ("", "default", "clear", "none"):
+            self.session_manager.set_effort(chat_id, None)
+            val: Optional[str] = None
+        elif clean in ("low", "medium", "high"):
+            self.session_manager.set_effort(chat_id, clean)
+            val = clean
+        else:
+            raise ValueError(f"Invalid effort '{effort}'. Expected low, medium, high, or default.")
+        sess = self.session_manager.get_session(chat_id)
+        self.event_bus.publish(
+            event_type="session.updated",
+            project=sess.active_project or "",
+            chat_id=chat_id,
+            source=source,
+            payload={"effort": val or "default"},
+        )
+        return val
+
+    def set_permission_preset(
+        self,
+        chat_id: int,
+        preset: str,
+        project: Optional[str] = None,
+        source: str = "web",
+    ) -> str:
+        """Validate and set permission preset (auto | turbo | ask) for active or named project."""
+        clean = (preset or "").strip().lower()
+        if clean not in ("auto", "turbo", "ask"):
+            raise ValueError(f"Invalid permission preset '{preset}'. Expected auto, turbo, or ask.")
+        self.session_manager.set_permission_preset(chat_id, clean, project_name=project)
+        sess = self.session_manager.get_session(chat_id)
+        target_proj = project or sess.active_project or ""
+        self.event_bus.publish(
+            event_type="session.updated",
+            project=target_proj,
+            chat_id=chat_id,
+            source=source,
+            payload={"permission_preset": clean},
+        )
+        return clean
+
+    def set_busy_mode(self, chat_id: int, mode: str, source: str = "web") -> str:
+        """Validate and set busy-input policy (steer | queue)."""
+        clean = (mode or "").strip().lower()
+        if clean not in ("steer", "queue"):
+            raise ValueError(f"Invalid busy mode '{mode}'. Expected steer or queue.")
+        self.session_manager.set_busy_mode(chat_id, clean)
+        sess = self.session_manager.get_session(chat_id)
+        self.event_bus.publish(
+            event_type="session.updated",
+            project=sess.active_project or "",
+            chat_id=chat_id,
+            source=source,
+            payload={"busy_mode": clean},
+        )
+        return clean
+
+    async def reset_conversation(self, chat_id: int, source: str = "web") -> Tuple[bool, str]:
+        """Reset conversation_id and active stats for active project safely."""
+        if self.session_manager.is_busy(chat_id):
+            return False, "A turn is currently running"
+        bridge = self.active_bridges.get(chat_id)
+        if bridge and bridge.is_running():
+            await bridge.stop()
+        try:
+            sess = self.session_manager.reset_conversation(chat_id)
+        except ValueError as exc:
+            return False, str(exc)
+        self.event_bus.publish(
+            event_type="session.updated",
+            project=sess.active_project or "",
+            chat_id=chat_id,
+            source=source,
+            payload={"reset": True},
+        )
+        return True, ""
+
+    def create_project(
+        self,
+        chat_id: int,
+        name: str,
+        path: str,
+        init_rule: bool = False,
+        source: str = "web",
+    ) -> Tuple[Optional[Dict[str, Any]], str]:
+        """Register a new project backed by an existing workspace directory."""
+        clean_name = (name or "").strip()
+        if not clean_name:
+            return None, "Project name cannot be empty"
+        raw_path = (path or "").strip()
+        if not raw_path:
+            return None, "Project directory path cannot be empty"
+        resolved = Path(raw_path).expanduser().resolve()
+        if not resolved.is_dir():
+            return None, f"Directory does not exist: {resolved}"
+
+        try:
+            self.session_manager.create_project(chat_id, clean_name, str(resolved))
+        except ValueError as exc:
+            return None, str(exc)
+
+        proj = self.control_plane.register_project(
+            name=clean_name,
+            path=str(resolved),
+            chat_id=chat_id,
+            max_schedules=int(getattr(self.config, "bus_max_schedules_per_project", 5)),
+            min_interval_seconds=int(getattr(self.config, "bus_min_schedule_interval", 300)),
+            rate_limit_per_hour=int(getattr(self.config, "bus_rate_limit_per_hour", 20)),
+        )
+        if init_rule:
+            self.init_project_rule(clean_name, source=source)
+            proj = self.control_plane.get_project(clean_name) or proj
+
+        self.event_bus.publish(
+            event_type="project.updated",
+            project=clean_name,
+            chat_id=chat_id,
+            source=source,
+            payload={"action": "create", "name": clean_name},
+        )
+        return proj, ""
+
+    async def delete_project(
+        self,
+        chat_id: int,
+        name: str,
+        source: str = "web",
+    ) -> Tuple[bool, str]:
+        """Delete a project from SessionManager and ControlPlaneDB safely."""
+        if self.session_manager.is_busy(chat_id):
+            return False, "A turn is currently running"
+        clean_name = (name or "").strip()
+        if not clean_name:
+            return False, "Project name cannot be empty"
+        sess = self.session_manager.get_session(chat_id)
+        in_session = clean_name in sess.projects
+        in_cp = self.control_plane.get_project(clean_name) is not None
+        if not in_session and not in_cp:
+            return False, f"Project '{clean_name}' not found"
+        if sess.active_project == clean_name:
+            bridge = self.active_bridges.get(chat_id)
+            if bridge and bridge.is_running():
+                await bridge.stop()
+        if in_session:
+            self.session_manager.delete_project(chat_id, clean_name)
+        self.scheduler.set_project_tasks_enabled(clean_name, enabled=False)
+        self.control_plane.delete_project(clean_name)
+        self.event_bus.publish(
+            event_type="project.updated",
+            project=clean_name,
+            chat_id=chat_id,
+            source=source,
+            payload={"action": "delete", "name": clean_name},
+        )
+        return True, ""
+
+    def get_session_usage(self, chat_id: int) -> Dict[str, Any]:
+        """Return active-project and cumulative session usage + effective knobs."""
+        sess = self.session_manager.get_session(chat_id)
+        active_proj = sess.active_project
+        stats = self.session_manager.get_active_stats(chat_id)
+        total_turns = 0
+        total_tokens = 0
+        for pdata in (sess.projects or {}).values():
+            ps = pdata.get("stats") or {}
+            total_turns += int(ps.get("total_turns") or 0)
+            total_tokens += int(ps.get("total_tokens") or 0)
+        return {
+            "active_project": active_proj,
+            "model": sess.model or getattr(self.config, "default_model", "") or "default",
+            "effort": sess.effort or getattr(self.config, "default_effort", "") or "default",
+            "permission_preset": sess.get_permission_preset(
+                project_name=active_proj,
+                default=getattr(self.config, "default_permission_preset", "auto"),
+            ),
+            "busy_mode": getattr(sess, "busy_mode", "steer"),
+            "turns": int(stats.get("total_turns") or 0),
+            "tokens": int(stats.get("total_tokens") or 0),
+            "thinking_tokens": int(stats.get("thinking_tokens") or 0),
+            "duration_seconds": round(float(stats.get("total_duration_seconds") or 0.0), 1),
+            "all_projects_turns": total_turns,
+            "all_projects_tokens": total_tokens,
+        }
+
     def add_schedule(
         self,
         chat_id: int,
