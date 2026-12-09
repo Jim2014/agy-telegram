@@ -636,6 +636,22 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     .file-chip {{
       cursor: pointer;
     }}
+    .msg-foot {{
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 7px;
+    }}
+    .btn-voice-play {{
+      padding: 3px 9px;
+      font-size: 11.5px;
+      border-radius: 999px;
+    }}
+    .voice-audio {{
+      width: 100%;
+      height: 34px;
+      margin-top: 6px;
+    }}
     #toast {{
       position: fixed;
       bottom: 64px;
@@ -1070,6 +1086,40 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       return `<div class="action-chips">${{btns}}</div>`;
     }}
 
+    function renderVoiceFootHtml(msgId) {{
+      if (!msgId) return "";
+      const safeId = Number(msgId);
+      if (!safeId) return "";
+      return `<div class="msg-foot"><button type="button" class="btn compact btn-voice-play" onclick="toggleVoiceAudio(this, ${{safeId}})">🔊 Listen</button></div>`;
+    }}
+
+    window.toggleVoiceAudio = function(btn, msgId) {{
+      const bubble = btn.closest(".msg");
+      if (!bubble || !msgId) return;
+      let audio = bubble.querySelector("audio.voice-audio");
+      if (!audio) {{
+        audio = document.createElement("audio");
+        audio.className = "voice-audio";
+        audio.controls = true;
+        audio.preload = "none";
+        audio.src = `/api/voice/${{encodeURIComponent(msgId)}}`;
+        bubble.appendChild(audio);
+        audio.play().catch(() => {{}});
+        btn.textContent = "🔊 Hide Audio";
+        return;
+      }}
+      const hidden = audio.style.display === "none";
+      if (hidden) {{
+        audio.style.display = "block";
+        audio.play().catch(() => {{}});
+        btn.textContent = "🔊 Hide Audio";
+      }} else {{
+        audio.pause();
+        audio.style.display = "none";
+        btn.textContent = "🔊 Listen";
+      }}
+    }};
+
     window.runChatAction = function(btn) {{
       const act = btn.getAttribute("data-action") || btn.textContent || "";
       const input = document.getElementById("chat-input");
@@ -1499,6 +1549,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             ? `<details class="tool-details"><summary>⚙️ ${{m.tools.length}} tool step${{m.tools.length === 1 ? "" : "s"}}</summary><div class="tool-log">${{m.tools.map((t) => `<div>${{esc(t)}}</div>`).join("")}}</div></details>`
             : "";
           const actionsHtml = m.role === "assistant" ? renderActionChipsHtml(m.actions) : "";
+          const voiceHtml = m.role === "assistant" ? renderVoiceFootHtml(m.id) : "";
           return `
             <div class="msg ${{m.role === "user" ? "user" : "assistant"}}">
               <div class="msg-head">
@@ -1508,6 +1559,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               ${{toolsHtml}}
               <div class="msg-body">${{renderMarkdown(m.text)}}</div>
               ${{actionsHtml}}
+              ${{voiceHtml}}
             </div>
           `;
         }}).join("") : '<div class="card muted">No shared messages recorded for this project yet.</div>';
@@ -1664,6 +1716,10 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               const actsHtml = renderActionChipsHtml(ev.actions);
               if (actsHtml) {{
                 liveBubble.insertAdjacentHTML("beforeend", actsHtml);
+              }}
+              const vFoot = renderVoiceFootHtml(ev.message_id);
+              if (vFoot) {{
+                liveBubble.insertAdjacentHTML("beforeend", vFoot);
               }}
               sStat.textContent = "✅ Done (" + (ev.duration_seconds || 0).toFixed(1) + "s)";
             }} else if (ev.type === "error") {{

@@ -711,6 +711,12 @@ class ControlPlaneDB:
             assert row is not None
             return self._row_to_message(row)
 
+    def get_message(self, message_id: int) -> Optional[Dict[str, Any]]:
+        """Fetch a single canonical message by primary key ID."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM messages WHERE id = ?", (int(message_id),)).fetchone()
+            return self._row_to_message(row) if row is not None else None
+
     def list_messages(
         self,
         project: str,

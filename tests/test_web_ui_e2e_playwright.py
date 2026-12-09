@@ -66,8 +66,17 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
 
     proj_dir = tmp_path / "demoapp"
     proj_dir.mkdir()
+    (proj_dir / "README.md").write_text("# Demo App\n", encoding="utf-8")
     e2e_bot.session_manager.create_project(100, "demoapp", str(proj_dir))
     e2e_bot.control_plane.register_project("demoapp", str(proj_dir), chat_id=100)
+
+    async def fake_synth_mp3(text: str, lang: str = "zh", output_path=None, **kwargs):
+        p = Path(output_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"ID3fake-mp3-audio")
+        return p
+
+    monkeypatch.setattr("gateway.web_ui.synthesize_voice_mp3", fake_synth_mp3)
 
     art_dir = tmp_path / "artifacts"
     art_dir.mkdir(parents=True, exist_ok=True)
@@ -235,7 +244,15 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 # With TG: Off selected in single header, Telegram stays completely quiet
                 e2e_bot.client.send_message.assert_not_called()
 
-                # Flow 4: Full page reload preserves auth cookie, TG: Off selection, and SQLite transcript
+                # Flow 4: Click Listen to mount inline voice audio player, then reload preserves state
+                listen_btn = assistant_msg.locator(".btn-voice-play")
+                await listen_btn.wait_for(state="visible", timeout=5000)
+                await listen_btn.click()
+                audio_el = assistant_msg.locator("audio.voice-audio")
+                await audio_el.wait_for(state="visible", timeout=5000)
+                audio_src = await audio_el.get_attribute("src")
+                assert audio_src is not None and audio_src.startswith("/api/voice/")
+
                 await page.reload(wait_until="networkidle")
                 assert (await page.locator("#auth-overlay").is_visible()) is False
                 assert (await page.locator("#chat-sync-mode").input_value()) == "off"
@@ -246,9 +263,17 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                     has_text="Confidential E2E Answer 42"
                 ).wait_for(state="visible", timeout=5000)
 
-                # Flow 5: Open hamburger menu (☰) to visit Board (2x2 KPIs), Tasks, and Reports
+                # Flow 5: Hamburger menu session controls, Board (2x2 KPIs), Files, Tasks, and Reports
                 await page.click("#btn-menu-toggle")
                 await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
+                await page.select_option("#menu-effort-select", "high")
+                await page.select_option("#menu-perm-select", "turbo")
+                await page.wait_for_timeout(150)
+                sess = e2e_bot.session_manager.get_session(100)
+                assert sess.effort == "high"
+                assert sess.get_permission_preset("demoapp") == "turbo"
+                e2e_bot.client.send_message.assert_not_called()
+
                 await page.click("#tab-board")
                 await page.locator("#board-projects .card").filter(has_text="demoapp").wait_for(
                     state="visible",
@@ -259,6 +284,18 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 )
                 assert len(kpi_rows) == 4
                 assert kpi_rows[0] == kpi_rows[1] and kpi_rows[2] == kpi_rows[3] and kpi_rows[2] > kpi_rows[0]
+
+                await page.click("#btn-menu-toggle")
+                await page.locator("#nav-menu.open").wait_for(state="visible", timeout=5000)
+                await page.click("#tab-files")
+                await page.locator("#files-list").filter(has_text="README.md").wait_for(
+                    state="visible",
+                    timeout=5000,
+                )
+                overflow_files = await page.evaluate(
+                    "document.documentElement.scrollWidth > window.innerWidth + 2"
+                )
+                assert overflow_files is False
 
                 for tab_id in ("#tab-schedules", "#tab-reports"):
                     await page.click("#btn-menu-toggle")

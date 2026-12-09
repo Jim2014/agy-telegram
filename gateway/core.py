@@ -1000,8 +1000,9 @@ class GatewayCore:
                 turn_duration=dur_sec,
             )
 
+            assistant_msg_id: Optional[int] = None
             if clean_reply:
-                self.record_assistant_message(
+                rec = self.record_assistant_message(
                     project=target_proj,
                     content=clean_reply,
                     source=source,
@@ -1017,12 +1018,15 @@ class GatewayCore:
                     status="error" if turn_status == "ERROR" else "completed",
                     user_prompt=prompt,
                 )
+                assistant_msg_id = int(rec["id"])
 
             yield {
                 "type": "done",
                 "text": clean_reply or final_text,
                 "duration_seconds": dur_sec,
                 "actions": actions_dicts,
+                "message_id": assistant_msg_id,
+                "voice": voice_dict,
             }
 
         except Exception as e:

@@ -170,6 +170,89 @@ async def synthesize_voice_ogg(
     return None
 
 
+async def synthesize_voice_mp3(
+    text: str,
+    lang: str = "zh",
+    output_path: Optional[Path] = None,
+    voice: Optional[str] = None,
+    voice_id: Optional[str] = None,
+) -> Optional[Path]:
+    """Synthesize text into a browser-friendly MP3 audio file (Edge-TTS + macOS fallback)."""
+    clean_text = (text or "").strip()
+    if not clean_text:
+        return None
+
+    if output_path is None:
+        cache_dir = Path("runtime/voice")
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        ts_str = time.strftime("%Y%m%d_%H%M%S")
+        v_tag = voice_id or f"{os.getpid()}_{hash(clean_text) % 10000}"
+        output_path = cache_dir / f"web_voice_{ts_str}_{v_tag}.mp3"
+    else:
+        output_path = Path(output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    is_en = (lang or "zh").lower().startswith("en")
+    voice_name = voice or (DEFAULT_VOICE_EN if is_en else DEFAULT_VOICE_ZH)
+
+    # 1. Primary engine: Edge-TTS natively outputs MP3
+    try:
+        import edge_tts
+
+        communicate = edge_tts.Communicate(clean_text, voice_name)
+        await communicate.save(str(output_path))
+        if output_path.is_file() and output_path.stat().st_size > 0:
+            logger.info("Synthesized Web MP3 (%d bytes) with Edge-TTS '%s'", output_path.stat().st_size, voice_name)
+            return output_path
+    except Exception as e:
+        logger.warning("Edge-TTS MP3 synthesis failed (%s), attempting macOS fallback...", e)
+
+    # 2. Offline fallback: macOS native 'say' + ffmpeg MP3 encoding
+    say_bin = shutil.which("say") or ("/usr/bin/say" if Path("/usr/bin/say").is_file() else None)
+    ffmpeg_bin = _resolve_ffmpeg_bin()
+    if say_bin and ffmpeg_bin:
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".aiff", delete=False) as tf:
+                temp_aiff = Path(tf.name)
+            macos_voice = MACOS_VOICE_EN if is_en else MACOS_VOICE_ZH
+            say_proc = await asyncio.create_subprocess_exec(
+                say_bin,
+                "-v",
+                macos_voice,
+                clean_text,
+                "-o",
+                str(temp_aiff),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await say_proc.communicate()
+            if temp_aiff.is_file() and temp_aiff.stat().st_size > 0:
+                ffmpeg_proc = await asyncio.create_subprocess_exec(
+                    ffmpeg_bin,
+                    "-y",
+                    "-i",
+                    str(temp_aiff),
+                    "-c:a",
+                    "libmp3lame",
+                    "-q:a",
+                    "4",
+                    str(output_path),
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                await ffmpeg_proc.communicate()
+                try:
+                    temp_aiff.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                if output_path.is_file() and output_path.stat().st_size > 0:
+                    return output_path
+        except Exception as fallback_err:
+            logger.error("macOS fallback MP3 TTS failed: %s", fallback_err)
+
+    return None
+
+
 def cleanup_old_voice_files(cache_dir: Optional[Path] = None, max_age_days: int = 1) -> int:
     """
     Remove synthesized voice notes older than max_age_days from runtime/voice.

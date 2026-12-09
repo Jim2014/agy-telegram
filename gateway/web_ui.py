@@ -12,6 +12,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import time
 from pathlib import Path
@@ -30,6 +31,7 @@ from gateway.file_renderers import (
 )
 from gateway.lan_media import _normalize_public_host, detect_lan_ip, detect_tailscale_ip
 from gateway.ui_keyboards import fetch_agy_models
+from gateway.voice_tts import synthesize_voice_mp3
 from gateway.web_ui_template import render_web_ui_spa
 
 logger = logging.getLogger(__name__)
@@ -195,6 +197,10 @@ class WebUIServer:
         runtime_dir = getattr(self.bot, "_runtime_dir", Path("runtime"))
         return Path(runtime_dir) / "artifacts"
 
+    def _voice_cache_dir(self) -> Path:
+        runtime_dir = getattr(self.bot, "_runtime_dir", Path("runtime"))
+        return Path(runtime_dir) / "voice"
+
     def _build_app(self) -> web.Application:
         app = web.Application()
         app.router.add_get("/", self._handle_index)
@@ -223,6 +229,7 @@ class WebUIServer:
         app.router.add_get("/api/files", self._handle_files_list)
         app.router.add_get("/api/files/view", self._handle_files_view)
         app.router.add_get("/api/files/raw", self._handle_files_raw)
+        app.router.add_get("/api/voice/{message_id}", self._handle_voice_audio)
         app.router.add_post("/api/settings/telegram-sync", self._handle_set_telegram_sync)
         app.router.add_post("/api/settings/session", self._handle_set_session)
         return app
@@ -1038,3 +1045,55 @@ class WebUIServer:
             safe_name = target.name.replace('"', "")
             headers["Content-Disposition"] = f'attachment; filename="{safe_name}"'
         return web.FileResponse(target, headers=headers)
+
+    async def _handle_voice_audio(self, request: web.Request) -> web.StreamResponse:
+        """Synthesize (or serve cached) MP3 voice audio for a message on demand."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+
+        raw_id = request.match_info.get("message_id", "").strip()
+        try:
+            msg_id = int(raw_id)
+        except ValueError:
+            return web.Response(status=400, text="Invalid message_id")
+
+        msg = self.bot.control_plane.get_message(msg_id)
+        if msg is None:
+            return web.Response(status=404, text="Message not found")
+
+        cache_dir = self._voice_cache_dir()
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        mp3_path = cache_dir / f"web_msg_{msg_id}.mp3"
+
+        if not mp3_path.is_file() or mp3_path.stat().st_size == 0:
+            voice_meta = msg.get("voice") or {}
+            v_text = str(voice_meta.get("text") or "").strip() if isinstance(voice_meta, dict) else ""
+            v_lang = str(voice_meta.get("lang") or "").strip() if isinstance(voice_meta, dict) else ""
+            if not v_text:
+                raw_content = str(msg.get("content") or "")
+                cleaned = re.sub(r"```[\s\S]*?```", " ", raw_content)
+                cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+                cleaned = re.sub(r"[`*_#>|]+", " ", cleaned)
+                v_text = re.sub(r"\s+", " ", cleaned).strip()[:1500]
+            if not v_text:
+                return web.Response(status=404, text="No speakable content for this message")
+            if not v_lang:
+                v_lang = "zh" if re.search(r"[\u4e00-\u9fff]", v_text) else "en"
+
+            out = await synthesize_voice_mp3(
+                v_text,
+                lang=v_lang,
+                output_path=mp3_path,
+                voice_id=f"msg_{msg_id}",
+            )
+            if out is None or not mp3_path.is_file():
+                return web.Response(status=500, text="TTS synthesis unavailable")
+
+        return web.FileResponse(
+            mp3_path,
+            headers={
+                "Content-Type": "audio/mpeg",
+                "Cache-Control": "private, max-age=3600",
+            },
+        )

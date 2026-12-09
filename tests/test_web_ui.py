@@ -582,3 +582,55 @@ async def test_web_ui_workspace_file_browser_viewer_and_security(
                     assert resp.status in (400, 403)
     finally:
         await web_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_web_ui_voice_audio_endpoint_synthesizes_and_caches_mp3(
+    web_bot: AgyTelegramBot,
+    monkeypatch,
+) -> None:
+    rec = web_bot.control_plane.record_message(
+        project="demoapp",
+        role="assistant",
+        content="Hello world **markdown**",
+        source="web",
+        voice={"text": "Spoken summary text", "lang": "en"},
+    )
+    msg_id = int(rec["id"])
+
+    synth_calls: list[tuple[str, str]] = []
+
+    async def fake_synth_mp3(text: str, lang: str = "zh", output_path=None, **kwargs):
+        synth_calls.append((text, lang))
+        p = Path(output_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"ID3dummy-mp3-bytes")
+        return p
+
+    monkeypatch.setattr("gateway.web_ui.synthesize_voice_mp3", fake_synth_mp3)
+
+    port = await web_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            async with client.post(f"{base_url}/api/auth", json={"token": "test-secret-token"}) as resp:
+                assert resp.status == 200
+
+            # First fetch synthesizes MP3 on demand
+            async with client.get(f"{base_url}/api/voice/{msg_id}") as resp:
+                assert resp.status == 200
+                assert "audio/mpeg" in resp.headers.get("Content-Type", "")
+                assert (await resp.read()) == b"ID3dummy-mp3-bytes"
+            assert synth_calls == [("Spoken summary text", "en")]
+
+            # Second fetch serves directly from disk cache without re-synthesizing
+            async with client.get(f"{base_url}/api/voice/{msg_id}") as resp:
+                assert resp.status == 200
+                assert (await resp.read()) == b"ID3dummy-mp3-bytes"
+            assert len(synth_calls) == 1
+
+            # Missing message ID returns 404
+            async with client.get(f"{base_url}/api/voice/999999") as resp:
+                assert resp.status == 404
+    finally:
+        await web_bot.web_ui.stop()
