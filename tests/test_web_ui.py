@@ -135,8 +135,8 @@ async def test_web_ui_auth_control_board_reports_and_deep_links(web_bot: AgyTele
         web_bot.client.send_message.reset_mock()
         await web_bot.process_update({"message": {"chat": {"id": 100}, "text": "/web", "message_id": 2}})
         web_msg = web_bot.client.send_message.call_args[1]["text"]
-        assert f"http://127.0.0.1:{port}/?token=test-secret-token#/board" in web_msg
         assert f"http://127.0.0.1:{port}/?token=test-secret-token#/chat/demoapp" in web_msg
+        assert "#/board" not in web_msg
 
         web_bot.client.send_message.reset_mock()
         await web_bot._handle_bus_notify(100, "demoapp", "alert", "Disk", "Low space")
@@ -1093,7 +1093,8 @@ async def test_web_ui_host_mode_switch_lan_and_tailscale(web_bot: AgyTelegramBot
         await web_bot.handle_cmd_web(100, "lan")
         assert web_bot.web_ui.resolve_public_host() == "192.168.1.50"
         assert "192.168.1.50" in sent[-1][0]
-        assert sent[-1][1]["inline_keyboard"][0][0]["callback_data"] == "webhost:lan"
+        assert "100.64.0.9" in sent[-1][0]
+        assert sent[-1][1] is None
 
         await web_bot.handle_callback_query({
             "id": "cq-1",

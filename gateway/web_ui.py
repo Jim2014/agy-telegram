@@ -209,12 +209,13 @@ class WebUIServer:
         path: str = "/",
         fragment: str = "",
         include_token: bool = True,
+        host_override: Optional[str] = None,
     ) -> Optional[str]:
         """Build an external URL to the running Web UI, optionally with auth token & hash route."""
         if not self.is_running:
             return None
         clean_path = path if path.startswith("/") else f"/{path}"
-        host = self.resolve_public_host()
+        host = (host_override or "").strip() or self.resolve_public_host()
         base = f"http://{host}:{self.port}{clean_path}"
         if include_token and self.auth_enabled and self.auth_token:
             sep = "&" if "?" in base else "?"

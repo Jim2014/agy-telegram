@@ -2112,51 +2112,33 @@ async def handle_cmd_web(
 
     from gateway.lan_media import detect_lan_ip, detect_tailscale_ip
 
-    eff_mode = web_ui.get_effective_host_mode()
-    resolved_host = web_ui.resolve_public_host()
-    mode_label = "Tailscale" if eff_mode == "tailscale" else "LAN"
-
     session = bot.session_manager.get_session(chat_id)
     active_proj = session.active_project or "default"
-    board_url = web_ui.build_url(path="/", fragment="/board")
-    chat_url = web_ui.build_url(path="/", fragment=f"/chat/{active_proj}")
-    sched_url = web_ui.build_url(path="/", fragment="/schedules")
-    rep_url = web_ui.build_url(path="/", fragment="/reports")
-
-    lines = [
-        "🌐 <b>agy-telegram Parallel Web Cockpit</b>",
-        f"• <b>Host:</b> <code>{escape_html(resolved_host)}:{web_ui.port}</code> ({mode_label})",
-        f"• <b>Auth:</b> <code>{'Token-protected (cookie session)' if web_ui.auth_enabled else 'Disabled'}</code>\n",
-        f"• 🎛️ <a href=\"{escape_html(board_url or '')}\">Open Control Board</a>",
-        f"• 💬 <a href=\"{escape_html(chat_url or '')}\">Open Shared Chat ({escape_html(active_proj)})</a>",
-        f"• ⏰ <a href=\"{escape_html(sched_url or '')}\">Open Schedules &amp; Digest</a>",
-        f"• 📄 <a href=\"{escape_html(rep_url or '')}\">Open Reports &amp; Logs</a>",
-        "\n<i>Tap below or use /web lan | /web ts to switch host IP anytime.</i>",
-    ]
-    lan_ip = detect_lan_ip()
+    bind_resolved = web_ui.resolve_bind_host()
+    lan_host = "127.0.0.1" if bind_resolved in ("127.0.0.1", "localhost") else detect_lan_ip()
     ts_ip = detect_tailscale_ip()
-    row = [
-        {
-            "text": f"{'✅ ' if eff_mode == 'lan' else ''}🏠 LAN ({lan_ip})",
-            "callback_data": "webhost:lan",
-        }
+
+    lan_url = web_ui.build_url(path="/", fragment=f"/chat/{active_proj}", host_override=lan_host)
+    lines = [
+        f"🌐 <b>Web UI</b> (<code>{escape_html(active_proj)}</code>)",
+        f"• 🏠 <a href=\"{escape_html(lan_url or '')}\">LAN ({escape_html(lan_host)}:{web_ui.port})</a>",
     ]
     if ts_ip:
-        row.append({
-            "text": f"{'✅ ' if eff_mode == 'tailscale' else ''}🔒 Tailscale ({ts_ip})",
-            "callback_data": "webhost:tailscale",
-        })
-    reply_markup = {"inline_keyboard": [row]}
+        ts_url = web_ui.build_url(path="/", fragment=f"/chat/{active_proj}", host_override=ts_ip)
+        lines.append(
+            f"• 🔒 <a href=\"{escape_html(ts_url or '')}\">Tailscale ({escape_html(ts_ip)}:{web_ui.port})</a>"
+        )
+
     msg_text = "\n".join(lines)
     if edit_message_id is not None:
         await bot._safe_edit_message_text(
             chat_id=chat_id,
             message_id=edit_message_id,
             text=msg_text,
-            reply_markup=reply_markup,
+            reply_markup=None,
         )
     else:
-        await bot._safe_send_message(chat_id=chat_id, text=msg_text, reply_markup=reply_markup)
+        await bot._safe_send_message(chat_id=chat_id, text=msg_text)
 
 
 if __name__ == "__main__":
