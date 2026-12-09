@@ -1643,7 +1643,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
       document.getElementById("btn-chat-steer").style.display = "inline-flex";
       document.getElementById("btn-chat-stop").style.display = "inline-flex";
-      box.scrollTop = box.scrollHeight;
+      autoScrollChat(box);
     }}
 
     async function loadChatHistory() {{
@@ -1655,6 +1655,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         clearActiveTurnUi();
         const box = document.getElementById("chat-messages");
         const msgs = res.messages || [];
+        const keepStick = chatScrollState.stick;
+        const keepTop = box.scrollTop;
         box.innerHTML = msgs.length ? msgs.map((m) => {{
           const toolsHtml = Array.isArray(m.tools) && m.tools.length
             ? `<details class="tool-details"><summary>⚙️ ${{m.tools.length}} tool step${{m.tools.length === 1 ? "" : "s"}}</summary><div class="tool-log">${{m.tools.map((t) => `<div>${{esc(t)}}</div>`).join("")}}</div></details>`
@@ -1686,11 +1688,35 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             text: "",
           }});
         }}
-        box.scrollTop = box.scrollHeight;
+        chatScrollState.stick = keepStick;
+        if (keepStick) {{
+          autoScrollChat(box);
+        }} else {{
+          box.scrollTop = keepTop;
+        }}
       }} catch (err) {{
         if (err.message !== "Authentication required") toast(err.message);
       }}
     }}
+
+    // Follow new output only while the reader is at the bottom; never yank them away from older messages.
+    const chatScrollState = {{ stick: true }};
+    function isNearBottom(el) {{
+      return el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    }}
+    function autoScrollChat(box, force = false) {{
+      if (force || chatScrollState.stick) {{
+        box.scrollTop = box.scrollHeight;
+        chatScrollState.stick = true;
+      }}
+    }}
+    (function bindChatScrollTracking() {{
+      const box = document.getElementById("chat-messages");
+      if (!box) return;
+      box.addEventListener("scroll", () => {{
+        chatScrollState.stick = isNearBottom(box);
+      }}, {{ passive: true }});
+    }})();
 
     function renderPendingAttachments() {{
       const host = document.getElementById("pending-attachments");
@@ -1790,7 +1816,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         <div class="msg-body"><span class="muted">Waiting for response...</span></div>
       `;
       box.appendChild(liveBubble);
-      box.scrollTop = box.scrollHeight;
+      autoScrollChat(box, true);
 
       const sStat = liveBubble.querySelector(".live-stat");
       const sToolPanel = liveBubble.querySelector(".tool-panel");
@@ -1892,7 +1918,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               sStat.textContent = "⚠️ Error";
               sText.innerHTML = `<span style="color:#ef4444;">${{esc(ev.error || "Unknown error")}}</span>`;
             }}
-            box.scrollTop = box.scrollHeight;
+            autoScrollChat(box);
           }}
         }}
       }} catch (err) {{
