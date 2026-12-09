@@ -169,3 +169,45 @@ async def test_bus_server_and_cli_roundtrip(tmp_path: Path) -> None:
         finally:
             await server.stop()
             assert not sock_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_bus_host_action_reflects_lan_and_tailscale_switches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import tempfile
+
+    db = ControlPlaneDB(tmp_path / "cp.db")
+    scheduler = TaskScheduler(tmp_path / "sched.json")
+    monkeypatch.delenv("WEB_UI_PUBLIC_HOST", raising=False)
+    monkeypatch.delenv("WEB_UI_BIND", raising=False)
+    monkeypatch.setattr("gateway.lan_media.detect_lan_ip", lambda: "192.168.1.50")
+    monkeypatch.setattr("gateway.lan_media.detect_tailscale_ip", lambda timeout=1.5: "100.88.77.66")
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as sock_dir:
+        sock_path = Path(sock_dir) / "bus.sock"
+        server = BusServer(sock_path, db, scheduler)
+        await server.start()
+        try:
+            # Default mode -> lan
+            res_lan = await asyncio.to_thread(send_bus_request, str(sock_path), {"action": "host"})
+            assert res_lan["ok"] is True
+            assert res_lan["mode"] == "lan"
+            assert res_lan["host"] == "192.168.1.50"
+            assert res_lan["lan_ip"] == "192.168.1.50"
+            assert res_lan["tailscale_ip"] == "100.88.77.66"
+
+            # Switch ControlPlaneDB host mode -> tailscale
+            db.set_setting("web_ui_host_mode", "tailscale")
+            res_ts = await asyncio.to_thread(send_bus_request, str(sock_path), {"action": "host"})
+            assert res_ts["ok"] is True
+            assert res_ts["mode"] == "tailscale"
+            assert res_ts["host"] == "100.88.77.66"
+
+            # CLI payload + human output formatting
+            from gateway.bus_cli import _build_parser, _build_request_payload, _format_human_output
+
+            args = _build_parser().parse_args(["host"])
+            assert _build_request_payload(args)["action"] == "host"
+            formatted = _format_human_output("host", None, res_ts)
+            assert "tailscale" in formatted and "100.88.77.66" in formatted
+        finally:
+            await server.stop()

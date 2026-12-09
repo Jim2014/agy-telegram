@@ -938,7 +938,11 @@ def install_project_bus_rule(
         f"- **Registered Project Name:** `{clean_name}`\n"
         f"- **Bus CLI Command:** `{cli_command}`{fallback_line}\n"
         f"- **Capabilities:** Report live state/heartbeats, send user notifications/alerts, "
-        f"and manage this project's own scheduled/heartbeat tasks.\n"
+        f"query active gateway network host (`{cli_command} host`), and manage this project's own scheduled/heartbeat tasks.\n"
+        f"- **Phone-Reachable Service Links:** When starting a local web server or returning a clickable URL for the user's phone, "
+        f"bind the server to `0.0.0.0:<port>` (never `127.0.0.1` only), run `{cli_command} host --json` "
+        f"(or read `AGY_PUBLIC_HOST` / `AGY_HOST_MODE` if `{cli_command}` is unavailable) to get the gateway's active `lan` or `tailscale` IP, "
+        f"and return `http://<host>:<port>` instead of `localhost` or `127.0.0.1`.\n"
         f"- **Always Query Live Usage:** Before calling `{cli_command}` or whenever a command fails, "
         f"run `{cli_command} --help` and `{cli_command} <subcommand> --help` to inspect the latest arguments and options.\n"
     )

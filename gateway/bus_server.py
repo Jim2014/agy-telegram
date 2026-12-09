@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from gateway.control_plane import ControlPlaneDB
+from gateway.lan_media import resolve_gateway_network_info
 from gateway.scheduler import ScheduledTask, TaskScheduler, estimate_min_cron_interval_seconds
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,8 @@ class BusServer:
         default_min_interval: int = 300,
         default_max_schedules: int = 5,
         default_rate_limit: int = 20,
+        public_host: str = "",
+        bind_host: str = "",
     ) -> None:
         self.socket_path = Path(socket_path)
         self.control_plane = control_plane
@@ -53,6 +56,8 @@ class BusServer:
         self.default_chat_id_provider = default_chat_id_provider
         self.default_min_interval = max(60, int(default_min_interval))
         self.default_max_schedules = max(1, int(default_max_schedules))
+        self.public_host = public_host
+        self.bind_host = bind_host
         self.default_rate_limit = max(1, int(default_rate_limit))
         self._server: Optional[asyncio.AbstractServer] = None
         self.is_running = False
@@ -182,6 +187,15 @@ class BusServer:
                 "version": "1.0",
                 "projects_count": len(self.control_plane.list_projects()),
             }
+
+        if action == "host":
+            info = await asyncio.to_thread(
+                resolve_gateway_network_info,
+                self.control_plane,
+                self.public_host or os.environ.get("WEB_UI_PUBLIC_HOST", ""),
+                self.bind_host or os.environ.get("WEB_UI_BIND", ""),
+            )
+            return {"ok": True, **info}
 
         proj, err = self._resolve_caller(req)
         if proj is None:

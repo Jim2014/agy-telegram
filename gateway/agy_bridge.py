@@ -267,6 +267,7 @@ class AgyBridge:
         system_prompt: Optional[str] = None,
         permission_preset: Optional[str] = None,
         followup_system_prompt: Optional[str] = None,
+        extra_env: Optional[Dict[str, str]] = None,
     ) -> AsyncIterator[AgyEvent]:
         """Run agy CLI with stream-json input/output and yield streaming AgyEvent instances."""
         self._is_stopped = False
@@ -345,6 +346,13 @@ class AgyBridge:
             if effective_dir:
                 Path(effective_dir).mkdir(parents=True, exist_ok=True)
 
+            proc_env = None
+            if extra_env:
+                proc_env = os.environ.copy()
+                for k, v in extra_env.items():
+                    if k and v is not None:
+                        proc_env[str(k)] = str(v)
+
             try:
                 process = await asyncio.create_subprocess_exec(
                     *cmd,
@@ -352,6 +360,7 @@ class AgyBridge:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     cwd=effective_dir,
+                    env=proc_env,
                     limit=SUBPROCESS_STREAM_LIMIT,
                 )
                 self._current_process = process

@@ -114,6 +114,46 @@ def detect_tailscale_ip(timeout: float = 1.5) -> Optional[str]:
     return None
 
 
+def resolve_gateway_network_info(
+    control_plane: Any = None,
+    public_host: str = "",
+    bind_host: str = "",
+) -> Dict[str, Any]:
+    """Resolve the gateway's active host mode ('lan' or 'tailscale') and reachable IP."""
+    override = ""
+    if control_plane is not None and hasattr(control_plane, "get_setting"):
+        val = str(control_plane.get_setting("web_ui_host_mode", "") or "").strip().lower()
+        if val in ("lan", "tailscale"):
+            override = val
+
+    pub = _normalize_public_host(public_host)
+    if override:
+        mode = override
+    elif pub.lower() == "tailscale":
+        mode = "tailscale"
+    else:
+        mode = "lan"
+
+    lan_ip = detect_lan_ip()
+    ts_ip = detect_tailscale_ip() or ""
+
+    if mode == "tailscale":
+        host = ts_ip or lan_ip
+    elif pub and pub.lower() not in ("tailscale", "lan", "auto"):
+        host = pub
+    elif (bind_host or "").strip().lower() in ("127.0.0.1", "localhost"):
+        host = "127.0.0.1"
+    else:
+        host = lan_ip
+
+    return {
+        "mode": mode,
+        "host": host,
+        "lan_ip": lan_ip,
+        "tailscale_ip": ts_ip or None,
+    }
+
+
 def _normalize_public_host(raw: str) -> str:
     """Strip optional http(s):// prefix, paths, and whitespace from a public host setting."""
     cleaned = (raw or "").strip()

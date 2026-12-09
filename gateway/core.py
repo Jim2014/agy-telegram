@@ -22,6 +22,7 @@ from gateway.config import COMPACT_TURN_REMINDER
 from gateway.control_plane import ControlPlaneDB, install_project_bus_rule
 from gateway.event_bus import EventBus
 from gateway.ipc_router import extract_ipc_calls, generate_span_id, generate_trace_id, log_trace_span
+from gateway.lan_media import resolve_gateway_network_info
 from gateway.message_formatter import (
     extract_agy_action_blocks,
     extract_agy_file_blocks,
@@ -899,6 +900,16 @@ class GatewayCore:
         conv_id = session.conversation_id or ""
 
         try:
+            net_info = await asyncio.to_thread(
+                resolve_gateway_network_info,
+                self.control_plane,
+                str(getattr(self.config, "web_ui_public_host", "") or ""),
+                str(getattr(self.config, "web_ui_bind", "") or ""),
+            )
+            turn_extra_env = {
+                "AGY_HOST_MODE": str(net_info.get("mode") or "lan"),
+                "AGY_PUBLIC_HOST": str(net_info.get("host") or ""),
+            }
             async for event in bridge.run_streaming(
                 prompt=prompt,
                 conversation_id=session.conversation_id,
@@ -906,6 +917,7 @@ class GatewayCore:
                 model=effective_model,
                 effort=effective_effort,
                 permission_preset=effective_perm,
+                extra_env=turn_extra_env,
             ):
                 if event.type == "init":
                     if event.conversation_id:

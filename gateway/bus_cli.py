@@ -147,6 +147,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Delivery level: silent (DB only), normal, or alert (urgent) (default: normal)",
     )
 
+    sub.add_parser(
+        "host",
+        help="Query the gateway's active network mode (lan/tailscale) and reachable host IP",
+        description="Return the gateway's current LAN/Tailscale mode and reachable IPv4 host.",
+    )
+
     sch_p = sub.add_parser(
         "schedule",
         help="Manage this project's own scheduled cron/heartbeat tasks",
@@ -199,6 +205,8 @@ def _build_request_payload(args: argparse.Namespace) -> Dict[str, Any]:
 
     if args.command == "ping":
         payload["action"] = "ping"
+    elif args.command == "host":
+        payload["action"] = "host"
     elif args.command == "whoami":
         payload["action"] = "whoami"
     elif args.command == "status":
@@ -235,6 +243,12 @@ def _build_request_payload(args: argparse.Namespace) -> Dict[str, Any]:
 def _format_human_output(command: str, subcmd: Optional[str], resp: Dict[str, Any]) -> str:
     if command == "ping":
         return f"OK (agy-bus v{resp.get('version', '1.0')}, projects={resp.get('projects_count', 0)})"
+
+    if command == "host":
+        return (
+            f"Mode: {resp.get('mode', 'lan')} | Host: {resp.get('host', '')} | "
+            f"LAN: {resp.get('lan_ip', '')} | Tailscale: {resp.get('tailscale_ip') or '(unavailable)'}"
+        )
 
     if command == "whoami":
         p = resp.get("project", {})
