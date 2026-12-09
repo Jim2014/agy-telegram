@@ -2242,8 +2242,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       autoScrollChat(box);
     }}
 
-    async function loadChatHistory() {{
-      const proj = document.getElementById("chat-project-select").value || state.activeProject || "default";
+    async function loadChatHistory(projOverride = "") {{
+      const proj = projOverride || state.activeProject || document.getElementById("chat-project-select").value || "default";
       try {{
         const res = await apiFetch(`/api/chat/history?project=${{encodeURIComponent(proj)}}`);
         clearActiveTurnUi();
@@ -2889,7 +2889,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }} catch (err) {{ /* non-fatal */ }}
       if (state.activeTab === "chat") {{
         setHashRoute("chat", val);
-        refreshState();
+        await loadChatHistory(val);
+        await refreshState();
       }} else if (state.activeTab === "files") {{
         loadFiles("");
       }} else if (state.activeTab === "skills") {{

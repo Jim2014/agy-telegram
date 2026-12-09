@@ -201,13 +201,30 @@ class AgyTelegramBot:
 
     async def _on_core_event(self, event: Dict[str, Any]) -> None:
         """Handle EventBus notifications for Web-to-Telegram synchronization."""
-        if event.get("type") != "turn.done" or event.get("source") != "web":
+        ev_type = event.get("type")
+        if event.get("source") != "web":
+            return
+
+        chat_id = int(event.get("chat_id") or 0) or (self._default_chat_id_provider() or 0)
+        if not chat_id or not self.is_chat_authorized(chat_id):
+            return
+
+        if ev_type == "project.updated":
+            payload = event.get("payload") or {}
+            active_proj = str(payload.get("active_project") or "").strip()
+            if active_proj:
+                await self.update_pinned_banner(chat_id)
+                if self.core.get_telegram_sync_mode() != "off":
+                    await self._safe_send_message(
+                        chat_id=chat_id,
+                        text=f"📂 Switched active project to <b>{escape_html(active_proj)}</b> <i>(from Web UI)</i>",
+                    )
+            return
+
+        if ev_type != "turn.done":
             return
         sync_mode = self.core.get_telegram_sync_mode()
         if sync_mode == "off":
-            return
-        chat_id = int(event.get("chat_id") or 0) or (self._default_chat_id_provider() or 0)
-        if not chat_id or not self.is_chat_authorized(chat_id):
             return
 
         proj = str(event.get("project") or "default")
