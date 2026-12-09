@@ -762,19 +762,26 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 4px 8px;
+      gap: 3px 5px;
       margin-top: 6px;
       padding-top: 5px;
       border-top: 1px dashed var(--border);
-      font-size: 11px;
+      font-size: 10.5px;
       color: var(--muted);
-      line-height: 1.3;
+      line-height: 1.25;
     }}
     .meta-kv {{
       display: inline-flex;
       align-items: center;
-      gap: 2px;
+      gap: 1px;
       white-space: nowrap;
+    }}
+    .meta-kv.meta-model {{
+      display: inline-block;
+      max-width: 135px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      vertical-align: bottom;
     }}
     .meta-kv.warn {{ color: #f59e0b; font-weight: 600; }}
     .meta-kv.crit {{ color: #ef4444; font-weight: 600; }}
@@ -1342,30 +1349,40 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       return `<div class="action-chips">${{btns}}</div>`;
     }}
 
+    function fmtMetaTokens(n) {{
+      n = Number(n || 0);
+      if (n >= 1e9) return Math.round(n / 1e9) + "B";
+      if (n >= 1e6) return Math.round(n / 1e6) + "M";
+      if (n >= 1e3) return Math.round(n / 1e3) + "k";
+      return String(Math.round(n));
+    }}
+
     function renderReplyMetaHtml(meta) {{
       if (!meta || typeof meta !== "object") return "";
       const hasAny = meta.model || meta.effort || meta.tokens !== undefined || meta.conv_tokens !== undefined || meta.quota_5h !== undefined || meta.quota_5d !== undefined;
       if (!hasAny) return "";
       const parts = [];
       if (meta.model) {{
-        parts.push(`<span class="meta-kv" title="Model">🤖 ${{esc(meta.model)}}</span>`);
+        parts.push(`<span class="meta-kv meta-model" title="Model: ${{esc(meta.model)}}">🤖${{esc(meta.model)}}</span>`);
       }}
       if (meta.effort) {{
-        parts.push(`<span class="meta-kv" title="Reasoning effort">🧠 ${{esc(meta.effort)}}</span>`);
+        parts.push(`<span class="meta-kv" title="Reasoning effort">🧠${{esc(meta.effort)}}</span>`);
       }}
       const tokVal = meta.tokens !== undefined && meta.tokens !== null ? Number(meta.tokens) : null;
       const convTok = meta.conv_tokens !== undefined && meta.conv_tokens !== null ? Number(meta.conv_tokens) : null;
       if (convTok !== null || tokVal !== null) {{
         const shown = (convTok !== null && convTok > 0) ? convTok : (tokVal || 0);
         const title = convTok !== null ? `Conversation: ${{convTok.toLocaleString()}} · Turn: ${{(tokVal || 0).toLocaleString()}}` : "Tokens used";
-        parts.push(`<span class="meta-kv" title="${{esc(title)}}">🪙 ${{esc(fmtCompactNum(shown))}}</span>`);
+        parts.push(`<span class="meta-kv" title="${{esc(title)}}">🪙${{esc(fmtMetaTokens(shown))}}</span>`);
       }}
       const qCls = (v) => (Number(v) <= 10 ? "crit" : (Number(v) <= 30 ? "warn" : ""));
       if (meta.quota_5h !== undefined && meta.quota_5h !== null) {{
-        parts.push(`<span class="meta-kv ${{qCls(meta.quota_5h)}}" title="5-hour quota remaining">⏱️ 5h ${{esc(meta.quota_5h)}}%</span>`);
+        const q5h = Math.round(Number(meta.quota_5h));
+        parts.push(`<span class="meta-kv ${{qCls(meta.quota_5h)}}" title="5-hour quota remaining">⏱️${{q5h}}%</span>`);
       }}
       if (meta.quota_5d !== undefined && meta.quota_5d !== null) {{
-        parts.push(`<span class="meta-kv ${{qCls(meta.quota_5d)}}" title="5-day quota remaining">📅 5d ${{esc(meta.quota_5d)}}%</span>`);
+        const qWk = Math.round(Number(meta.quota_5d));
+        parts.push(`<span class="meta-kv ${{qCls(meta.quota_5d)}}" title="Weekly quota remaining">📅${{qWk}}%</span>`);
       }}
       return parts.length ? `<div class="msg-meta-bar">${{parts.join("")}}</div>` : "";
     }}
