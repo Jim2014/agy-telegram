@@ -1137,10 +1137,19 @@ class GatewayCore:
                     logger.debug("Quota fetch for reply meta skipped: %s", qe)
 
             assistant_msg_id: Optional[int] = None
-            if clean_reply:
+            persisted_reply = clean_reply
+            if not persisted_reply:
+                if turn_error:
+                    persisted_reply = f"⚠️ {turn_error}"
+                elif turn_status != "CANCELLED":
+                    persisted_reply = (
+                        f"⚠️ Agent finished with no output (permissions: `{effective_perm}`). "
+                        f"If commands were blocked, switch Permissions to `turbo` in Settings."
+                    )
+            if persisted_reply:
                 rec = self.record_assistant_message(
                     project=target_proj,
-                    content=clean_reply,
+                    content=persisted_reply,
                     source=source,
                     chat_id=chat_id,
                     conversation_id=conv_id,
@@ -1152,14 +1161,14 @@ class GatewayCore:
                     meta=reply_meta,
                     duration_ms=dur_sec * 1000.0,
                     tokens=turn_tokens,
-                    status="error" if turn_status == "ERROR" else "completed",
+                    status="error" if (turn_status == "ERROR" or not clean_reply) else "completed",
                     user_prompt=prompt,
                 )
                 assistant_msg_id = int(rec["id"])
 
             yield {
                 "type": "done",
-                "text": clean_reply or final_text,
+                "text": persisted_reply or final_text,
                 "duration_seconds": dur_sec,
                 "actions": actions_dicts,
                 "message_id": assistant_msg_id,

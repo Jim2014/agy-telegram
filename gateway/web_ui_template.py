@@ -1216,6 +1216,14 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         </div>
 
         <div class="sched-stack" style="margin-top:10px;">
+          <div style="display:flex;align-items:center;gap:8px;font-size:12px;">
+            <label for="new-proj-perm" style="color:var(--muted);white-space:nowrap;">Permissions:</label>
+            <select id="new-proj-perm" style="flex:1 1 auto;">
+              <option value="turbo" selected>turbo (recommended for remote commands)</option>
+              <option value="auto">auto</option>
+              <option value="ask">ask</option>
+            </select>
+          </div>
           <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
             <input id="new-proj-init" type="checkbox" style="width:auto;" checked />
             Install <code>agy-bus.md</code> rule automatically
@@ -3249,10 +3257,17 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         }}
       }}
 
+      const permPreset = (document.getElementById("new-proj-perm")?.value || "turbo").trim();
       try {{
         await apiFetch("/api/projects", {{
           method: "POST",
-          body: JSON.stringify({{ name, path, init_rule: initRule, create_dir: createDir }}),
+          body: JSON.stringify({{
+            name,
+            path,
+            init_rule: initRule,
+            create_dir: createDir,
+            permission_preset: permPreset,
+          }}),
         }});
         document.getElementById("new-proj-name").value = "";
         document.getElementById("new-proj-path").value = "";

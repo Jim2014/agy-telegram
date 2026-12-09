@@ -1300,6 +1300,7 @@ class WebUIServer:
         path = str(body.get("path") or "").strip()
         init_rule = bool(body.get("init_rule", False))
         create_dir = bool(body.get("create_dir", False))
+        perm_preset = str(body.get("permission_preset") or "").strip().lower()
         proj, err = self.bot.core.create_project(
             chat_id,
             name,
@@ -1310,6 +1311,16 @@ class WebUIServer:
         )
         if proj is None:
             return web.json_response({"ok": False, "error": err}, status=400)
+        if perm_preset:
+            try:
+                self.bot.core.set_permission_preset(
+                    chat_id,
+                    perm_preset,
+                    project=proj["name"],
+                    source="web",
+                )
+            except ValueError:
+                pass
         return web.json_response({"ok": True, "project": proj})
 
     async def _handle_project_delete(self, request: web.Request) -> web.Response:
