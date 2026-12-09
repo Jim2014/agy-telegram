@@ -1727,10 +1727,33 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
     }};
 
-    window.runChatAction = function(btn) {{
+    window.runChatAction = async function(btn) {{
       const act = btn.getAttribute("data-action") || btn.textContent || "";
+      if (!act) return;
+      if (act.startsWith("__AGY_RETRY_TURBO__:")) {{
+        const proj = act.slice("__AGY_RETRY_TURBO__:".length).trim() || state.activeProject || "default";
+        try {{
+          const res = await apiFetch(`/api/projects/${{encodeURIComponent(proj)}}/retry-turbo`, {{
+            method: "POST",
+            body: "{{}}",
+          }});
+          toast(`Switched ${{proj}} to turbo permissions`);
+          await refreshState();
+          if (res.prompt) {{
+            const input = document.getElementById("chat-input");
+            if (input) {{
+              input.value = res.prompt;
+              input.dispatchEvent(new Event("input"));
+              if (!state.isStreaming) sendChatPrompt();
+            }}
+          }}
+        }} catch (err) {{
+          if (err.message !== "Authentication required") toast(err.message);
+        }}
+        return;
+      }}
       const input = document.getElementById("chat-input");
-      if (!input || !act) return;
+      if (!input) return;
       input.value = act;
       input.dispatchEvent(new Event("input"));
       if (!state.isStreaming && !act.startsWith("/")) {{

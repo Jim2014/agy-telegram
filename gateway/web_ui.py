@@ -290,6 +290,7 @@ class WebUIServer:
         app.router.add_post("/api/projects/{name}/role", self._handle_project_role)
         app.router.add_post("/api/projects/{name}/init-rule", self._handle_project_init_rule)
         app.router.add_post("/api/projects/{name}/open", self._handle_project_open)
+        app.router.add_post("/api/projects/{name}/retry-turbo", self._handle_project_retry_turbo)
         app.router.add_post("/api/schedules", self._handle_schedule_add)
         app.router.add_post("/api/schedules/{task_id}/toggle", self._handle_schedule_toggle)
         app.router.add_post("/api/schedules/{task_id}/run", self._handle_schedule_run)
@@ -558,6 +559,37 @@ class WebUIServer:
             status = 409 if "running" in err else 404
             return web.json_response({"ok": False, "error": err}, status=status)
         return web.json_response({"ok": True, "active_project": pname})
+
+    async def _handle_project_retry_turbo(self, request: web.Request) -> web.Response:
+        """Switch a project to turbo permissions and return its last user prompt for retry."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        pname = request.match_info["name"].strip()
+        chat_id = self._default_chat_id()
+        if not chat_id:
+            return web.json_response({"ok": False, "error": "No active chat session available"}, status=400)
+        try:
+            self.bot.core.set_permission_preset(chat_id, "turbo", project=pname, source="web")
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+        last_prompt = ""
+        cp = getattr(self.bot, "control_plane", None)
+        if cp is not None:
+            msgs = cp.list_messages(project=pname, limit=20)
+            for m in reversed(msgs):
+                if m.get("role") == "user":
+                    content = str(m.get("content") or "").strip()
+                    if content and not content.startswith("[Steer] "):
+                        last_prompt = content
+                        break
+        return web.json_response({
+            "ok": True,
+            "project": pname,
+            "permission_preset": "turbo",
+            "prompt": last_prompt,
+        })
 
     async def _handle_schedule_add(self, request: web.Request) -> web.Response:
         denied = self._require_auth_or_401(request)

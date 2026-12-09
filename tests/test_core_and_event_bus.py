@@ -343,3 +343,45 @@ async def test_core_concurrent_multi_project_turns_and_isolated_busy(tmp_path: P
     sess = bot.session_manager.get_session(100)
     assert sess.projects["proj_a"]["conversation_id"] == "conv-proj_a"
     assert sess.projects["proj_b"]["conversation_id"] == "conv-proj_b"
+
+
+@pytest.mark.asyncio
+async def test_core_permission_denial_persists_notice_and_retry_turbo_action(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bot = _make_bot(tmp_path)
+    proj_dir = tmp_path / "rx"
+    proj_dir.mkdir()
+    bot.core.create_project(100, "rx", str(proj_dir))
+
+    async def denied_stream(self, prompt, **kwargs):
+        yield AgyEvent(type="init", conversation_id="conv-rx")
+        yield AgyEvent(
+            type="tool",
+            step_index=1,
+            tool_name="run_command",
+            tool_state="ERROR",
+            payload={"error": 'permission check failed for unsandboxed "ls -la": user denied permission'},
+        )
+        yield AgyEvent(type="result", response="", duration_seconds=0.2)
+
+    monkeypatch.setattr(AgyBridge, "run_streaming", denied_stream)
+
+    q, task = bot.core.start_background_turn(100, "rx", "Start rx", source="web")
+    await asyncio.wait_for(task, timeout=3.0)
+
+    events = []
+    while not q.empty():
+        ev = await q.get()
+        if ev is not None:
+            events.append(ev)
+    done_ev = [e for e in events if e.get("type") == "done"][-1]
+    assert "Permission denied" in done_ev["text"]
+    assert "permission check failed" in done_ev["text"]
+    assert any(a.get("action") == "__AGY_RETRY_TURBO__:rx" for a in done_ev["actions"])
+
+    msgs = bot.control_plane.list_messages(project="rx", limit=10)
+    asst = [m for m in msgs if m["role"] == "assistant"][-1]
+    assert "Permission denied" in asst["content"]
+    assert any(a.get("action") == "__AGY_RETRY_TURBO__:rx" for a in asst["actions"])

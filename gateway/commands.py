@@ -1765,7 +1765,31 @@ async def handle_callback_query(bot: Any, callback_query: Dict[str, Any]) -> Non
             act_prompt = action_item.get("action", "")
             act_label = action_item.get("label", "Action")
             await bot._safe_answer_callback_query(cq_id, text=f"Running: {act_label[:30]}")
-            if act_prompt.startswith("/"):
+            if act_prompt.startswith("__AGY_RETRY_TURBO__:"):
+                target_proj = act_prompt.split(":", 1)[1].strip() or session.active_project or "default"
+                if hasattr(bot, "core"):
+                    bot.core.set_permission_preset(chat_id, "turbo", project=target_proj, source="telegram")
+                else:
+                    bot.session_manager.set_permission_preset(chat_id, "turbo", project_name=target_proj)
+                last_prompt = ""
+                if hasattr(bot, "control_plane"):
+                    msgs = bot.control_plane.list_messages(project=target_proj, limit=20)
+                    for m in reversed(msgs):
+                        if m.get("role") == "user":
+                            content = str(m.get("content") or "").strip()
+                            if content and not content.startswith("[Steer] "):
+                                last_prompt = content
+                                break
+                if last_prompt:
+                    if target_proj and session.active_project != target_proj:
+                        bot.session_manager.open_project(chat_id, target_proj)
+                    await bot.handle_prompt(chat_id=chat_id, prompt=last_prompt, reply_to_id=None)
+                else:
+                    await bot._safe_send_message(
+                        chat_id=chat_id,
+                        text=f"⚡ Switched <code>{escape_html(target_proj)}</code> to <b>turbo</b> permissions.",
+                    )
+            elif act_prompt.startswith("/"):
                 parts = act_prompt.split(None, 1)
                 cmd = parts[0]
                 arg = parts[1] if len(parts) > 1 else ""

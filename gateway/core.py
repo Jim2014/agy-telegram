@@ -983,6 +983,7 @@ class GatewayCore:
         dur_sec = 0.0
         usage_stats: Dict[str, Any] = {}
         tools_used: List[str] = []
+        permission_denials: List[str] = []
         turn_status = "SUCCESS"
         turn_error = ""
         conv_id = proj_conv_id or ""
@@ -1022,6 +1023,20 @@ class GatewayCore:
                     yield {"type": "init", "conversation_id": event.conversation_id}
 
                 elif event.type == "tool":
+                    step_payload = event.payload if isinstance(event.payload, dict) else {}
+                    err_detail = str(
+                        step_payload.get("error")
+                        or step_payload.get("message")
+                        or step_payload.get("content")
+                        or ""
+                    ).strip()
+                    if not err_detail and isinstance(event.tool_info, dict):
+                        err_detail = str(
+                            event.tool_info.get("error") or event.tool_info.get("message") or ""
+                        ).strip()
+                    low_err = err_detail.lower()
+                    if "permission check failed" in low_err or "denied permission" in low_err:
+                        permission_denials.append(err_detail)
                     raw_summary = format_tool_summary(
                         event.tool_name or "tool",
                         event.tool_state or "ACTIVE",
@@ -1090,6 +1105,9 @@ class GatewayCore:
                 elif event.type == "error":
                     turn_status = "ERROR"
                     turn_error = event.response or "Bridge error"
+                    low_turn_err = turn_error.lower()
+                    if "permission check failed" in low_turn_err or "denied permission" in low_turn_err:
+                        permission_denials.append(turn_error)
                     self.event_bus.publish(
                         event_type="turn.error",
                         project=target_proj,
@@ -1138,6 +1156,18 @@ class GatewayCore:
 
             assistant_msg_id: Optional[int] = None
             persisted_reply = clean_reply
+            if permission_denials:
+                actions_dicts.append({
+                    "label": "⚡ Switch to Turbo & Retry",
+                    "action": f"__AGY_RETRY_TURBO__:{target_proj}",
+                })
+                if not persisted_reply:
+                    first_err = permission_denials[0].splitlines()[0][:240]
+                    persisted_reply = (
+                        f"⚠️ Permission denied in `{effective_perm}` mode:\n"
+                        f"> {first_err}\n\n"
+                        f"Tap **⚡ Switch to Turbo & Retry** below to authorize and re-run."
+                    )
             if not persisted_reply:
                 if turn_error:
                     persisted_reply = f"⚠️ {turn_error}"
