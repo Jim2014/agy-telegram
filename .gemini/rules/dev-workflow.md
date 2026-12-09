@@ -56,3 +56,7 @@ You MUST strictly follow this standard engineering cycle for any code modificati
    - **Small, Atomic Local Commits**: Commit each logical change, refactor, or fix separately as its own small local commit instead of one giant catch-all commit, keeping `main` clean and ready to `git push` at any time.
    - **Mandatory Pre-Commit Privacy & Local-Info Audit**: Always inspect `git diff --cached` before EVERY `git commit` to ensure ZERO personal or machine-specific information is committed (no personal LAN/Tailscale IPs, hostnames, user home directories, real Telegram chat IDs, bot tokens, secrets, `.env`, `runtime/`, or private project names).
    - **Safe Service Restart**: After committing code changes, run `./restart.sh --detached` when restarting from inside an active turn (or `./restart.sh` from a standalone shell) so the gateway completes delivery before restarting cleanly.
+
+6. **Mobile-First Web UI Design**:
+   - The Web UI (`gateway/web_ui_template.py`) is primarily used on **mobile phones** (`360px–430px` viewport); desktop usage is secondary.
+   - Always design and optimize layouts, spacing, typography, and touch interactions **mobile-first** (compact single-line bars where possible, zero horizontal overflow, touch-friendly targets, and never rely on desktop hover/tooltips for essential information).
