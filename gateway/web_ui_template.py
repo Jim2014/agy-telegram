@@ -607,6 +607,35 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       border-radius: 12px;
       padding: 16px;
     }}
+    .file-row {{
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      margin-bottom: 6px;
+    }}
+    .file-main {{
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      flex: 1 1 auto;
+      cursor: pointer;
+    }}
+    .file-name {{
+      font-weight: 600;
+      font-size: 13px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }}
+    .file-chip {{
+      cursor: pointer;
+    }}
     #toast {{
       position: fixed;
       bottom: 64px;
@@ -640,10 +669,11 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     </div>
     <nav id="nav-menu" class="nav-menu" role="menu" aria-label="Navigation Menu">
       <div class="nav-menu-list" role="tablist" aria-label="Workspace Sections">
-        <button type="button" class="menu-item tab-btn" role="tab" id="tab-chat" aria-selected="true" data-tab="chat">💬 Chat</button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-chat" aria-selected="true" data-tab="chat" style="grid-column: 1 / -1;">💬 Chat</button>
         <button type="button" class="menu-item tab-btn" role="tab" id="tab-board" aria-selected="false" data-tab="board">🎛️ Board</button>
-        <button type="button" class="menu-item tab-btn" role="tab" id="tab-schedules" aria-selected="false" data-tab="schedules">⏰ Tasks &amp; Digest</button>
-        <button type="button" class="menu-item tab-btn" role="tab" id="tab-reports" aria-selected="false" data-tab="reports">📄 Reports &amp; Logs</button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-files" aria-selected="false" data-tab="files">📁 Files</button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-schedules" aria-selected="false" data-tab="schedules">⏰ Tasks</button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-reports" aria-selected="false" data-tab="reports">📄 Reports</button>
       </div>
       <div class="menu-controls-grid">
         <div class="menu-ctrl">
@@ -784,6 +814,19 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       </div>
       <pre id="logs-traces" class="log-pre">Loading...</pre>
     </section>
+
+    <!-- FILES PANEL -->
+    <section id="panel-files" class="panel" role="tabpanel">
+      <div class="section-head">
+        <h2>📁 Workspace Files</h2>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn compact" id="btn-files-up">⬆️ Up</button>
+          <button type="button" class="btn compact" id="btn-files-refresh">🔄</button>
+        </div>
+      </div>
+      <div id="files-breadcrumb" class="card mono" style="padding:7px 10px;font-size:12px;">/</div>
+      <div id="files-list"></div>
+    </section>
   </main>
 
   <div id="auth-overlay">
@@ -887,7 +930,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           return `<a class="md-link" href="${{url}}" target="_blank" rel="noopener noreferrer">${{label}}</a>`;
         }}
         if (/^file:\\/\\//i.test(url)) {{
-          return `<span class="file-chip" title="${{url}}">📄 ${{label}}</span>`;
+          return `<button type="button" class="file-chip" data-file-url="${{url}}" onclick="openChatFileChip(this)">📄 ${{label}}</button>`;
         }}
         return label;
       }});
@@ -1074,7 +1117,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }}
 
     function selectTab(tab, projOverride = "") {{
-      const valid = ["board", "chat", "schedules", "reports"];
+      const valid = ["board", "chat", "files", "schedules", "reports"];
       if (!valid.includes(tab)) tab = "chat";
       state.activeTab = tab;
       document.body.classList.toggle("tab-chat", tab === "chat");
@@ -1093,6 +1136,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           document.getElementById("chat-project-select").value = state.activeProject;
         }}
         loadChatHistory();
+      }} else if (tab === "files") {{
+        loadFiles(state.filesPath || "");
       }} else if (tab === "reports") {{
         loadReportsAndLogs();
       }}
@@ -1691,6 +1736,78 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
     }}
 
+    state.filesPath = "";
+    state.filesParent = "";
+
+    window.openChatFileChip = function(btn) {{
+      const rawUrl = btn.getAttribute("data-file-url") || "";
+      const absPath = rawUrl.replace(/^file:\\/\\//i, "").split("#")[0];
+      const proj = state.activeProject || "default";
+      const projObj = (state.data?.projects || []).find((p) => p.name === proj);
+      const projRoot = (projObj?.path || "").replace(/\\/+$/, "");
+      let relPath = "";
+      if (projRoot && absPath.startsWith(projRoot + "/")) {{
+        relPath = absPath.slice(projRoot.length + 1);
+      }} else if (absPath) {{
+        const marker = "/" + proj + "/";
+        const idx = absPath.indexOf(marker);
+        if (idx !== -1) {{
+          relPath = absPath.slice(idx + marker.length);
+        }} else {{
+          relPath = absPath.split("/").pop() || "";
+        }}
+      }}
+      if (relPath) {{
+        window.open(`/api/files/view?project=${{encodeURIComponent(proj)}}&path=${{encodeURIComponent(relPath)}}`, "_blank", "noopener");
+      }} else {{
+        setHashRoute("files");
+      }}
+    }};
+
+    window.loadFiles = async function(relPath = "") {{
+      const proj = document.getElementById("chat-project-select").value || state.activeProject || "default";
+      try {{
+        const res = await apiFetch(`/api/files?project=${{encodeURIComponent(proj)}}&path=${{encodeURIComponent(relPath)}}`);
+        state.filesPath = res.path || "";
+        state.filesParent = res.parent || "";
+        document.getElementById("files-breadcrumb").textContent = `${{res.project || proj}} / ${{state.filesPath || "(root)"}}`;
+        const upBtn = document.getElementById("btn-files-up");
+        if (upBtn) upBtn.disabled = !state.filesPath;
+
+        const entries = res.entries || [];
+        document.getElementById("files-list").innerHTML = entries.length ? entries.map((f) => {{
+          const viewUrl = `/api/files/view?project=${{encodeURIComponent(res.project || proj)}}&path=${{encodeURIComponent(f.rel_path)}}`;
+          const rawUrl = `/api/files/raw?project=${{encodeURIComponent(res.project || proj)}}&path=${{encodeURIComponent(f.rel_path)}}&download=1`;
+          if (f.is_dir) {{
+            return `
+              <div class="file-row">
+                <div class="file-main" onclick="loadFiles('${{esc(f.rel_path)}}')">
+                  <span>${{esc(f.icon)}}</span>
+                  <span class="file-name">${{esc(f.name)}}/</span>
+                </div>
+                <button type="button" class="btn compact" onclick="loadFiles('${{esc(f.rel_path)}}')">Open</button>
+              </div>
+            `;
+          }}
+          return `
+            <div class="file-row">
+              <a class="file-main" href="${{esc(viewUrl)}}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:inherit;">
+                <span>${{esc(f.icon)}}</span>
+                <span class="file-name">${{esc(f.name)}}</span>
+                <span class="muted" style="font-size:11px;flex-shrink:0;">${{esc(f.size_human)}}</span>
+              </a>
+              <div style="display:flex;gap:4px;">
+                <a class="btn compact primary" href="${{esc(viewUrl)}}" target="_blank" rel="noopener noreferrer">👁️</a>
+                <a class="btn compact" href="${{esc(rawUrl)}}" download>⬇️</a>
+              </div>
+            </div>
+          `;
+        }}).join("") : '<div class="card muted">This directory is empty.</div>';
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }}
+    }};
+
     let modelsLoaded = false;
     async function loadModelsList(force = false) {{
       if (modelsLoaded && !force) return;
@@ -1751,20 +1868,26 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       setMenuOpen(false);
       refreshState();
       if (state.activeTab === "chat") loadChatHistory();
+      if (state.activeTab === "files") loadFiles(state.filesPath || "");
       if (state.activeTab === "reports") loadReportsAndLogs();
     }});
     document.getElementById("btn-board-refresh").addEventListener("click", refreshState);
     document.getElementById("btn-refresh-digest").addEventListener("click", refreshState);
     document.getElementById("btn-reports-refresh").addEventListener("click", loadReportsAndLogs);
+    document.getElementById("btn-files-up").addEventListener("click", () => loadFiles(state.filesParent || ""));
+    document.getElementById("btn-files-refresh").addEventListener("click", () => loadFiles(state.filesPath || ""));
 
     document.getElementById("chat-project-select").addEventListener("change", async (e) => {{
       const val = e.target.value;
       state.activeProject = val;
+      state.filesPath = "";
       try {{
         await apiFetch(`/api/projects/${{encodeURIComponent(val)}}/open`, {{ method: "POST", body: "{{}}" }});
       }} catch (err) {{ /* non-fatal */ }}
       if (state.activeTab === "chat") {{
         setHashRoute("chat", val);
+      }} else if (state.activeTab === "files") {{
+        loadFiles("");
       }} else {{
         refreshState();
       }}

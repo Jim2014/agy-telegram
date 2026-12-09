@@ -15,12 +15,19 @@ import os
 import secrets
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import aiohttp
 from aiohttp import web
 
+from gateway.dir_tree import get_file_icon
+from gateway.file_renderers import (
+    classify_media_kind,
+    format_file_size,
+    render_file_to_html,
+    render_media_preview_html,
+)
 from gateway.lan_media import _normalize_public_host, detect_lan_ip, detect_tailscale_ip
 from gateway.ui_keyboards import fetch_agy_models
 from gateway.web_ui_template import render_web_ui_spa
@@ -213,6 +220,9 @@ class WebUIServer:
         app.router.add_get("/api/reports", self._handle_reports_list)
         app.router.add_get("/reports/{filename}", self._handle_report_file)
         app.router.add_get("/api/logs", self._handle_logs)
+        app.router.add_get("/api/files", self._handle_files_list)
+        app.router.add_get("/api/files/view", self._handle_files_view)
+        app.router.add_get("/api/files/raw", self._handle_files_raw)
         app.router.add_post("/api/settings/telegram-sync", self._handle_set_telegram_sync)
         app.router.add_post("/api/settings/session", self._handle_set_session)
         return app
@@ -859,3 +869,172 @@ class WebUIServer:
             status = 409 if "running" in err else 404
             return web.json_response({"ok": False, "error": err}, status=status)
         return web.json_response({"ok": True, "deleted": pname})
+
+    @staticmethod
+    def _is_sensitive_env_file(name: str) -> bool:
+        low = (name or "").lower()
+        if low == ".env.example":
+            return False
+        return low == ".env" or low.startswith(".env.")
+
+    def _resolve_workspace_path(
+        self,
+        project: str,
+        rel_path: str,
+    ) -> Tuple[Optional[Path], Optional[Path], str]:
+        """Resolve a relative path safely inside a project's workspace root."""
+        chat_id = self._default_chat_id()
+        session = self.bot.session_manager.get_session(chat_id) if chat_id else None
+        pname = (project or "").strip() or (session.active_project if session else "") or "default"
+
+        root_str: Optional[str] = None
+        if session and pname in session.projects:
+            root_str = session.projects[pname].get("path")
+        if not root_str and hasattr(self.bot, "control_plane"):
+            cp = self.bot.control_plane.get_project(pname)
+            if cp:
+                root_str = cp.get("path")
+        if not root_str:
+            root_str = getattr(self.bot.config, "agy_working_dir", "") or os.getcwd()
+
+        try:
+            proj_root = Path(root_str).expanduser().resolve()
+        except OSError as exc:
+            return None, None, f"Invalid project directory: {exc}"
+        if not proj_root.is_dir():
+            return None, None, f"Project directory does not exist: {proj_root}"
+
+        raw_rel = (rel_path or "").strip()
+        if raw_rel.startswith("/") or "\\" in raw_rel or ".." in Path(raw_rel).parts:
+            return None, None, "Invalid relative path"
+
+        try:
+            target = (proj_root / raw_rel).resolve() if raw_rel else proj_root
+            target.relative_to(proj_root)
+        except (OSError, ValueError):
+            return None, None, "Path escapes project workspace"
+
+        if self._is_sensitive_env_file(target.name):
+            return None, None, "Access to .env files is restricted"
+        return proj_root, target, ""
+
+    async def _handle_files_list(self, request: web.Request) -> web.Response:
+        """List files and subdirectories within a managed project workspace."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+
+        proj = request.query.get("project", "").strip()
+        rel = request.query.get("path", "").strip()
+        proj_root, target, err = self._resolve_workspace_path(proj, rel)
+        if proj_root is None or target is None:
+            status = 403 if "restricted" in err or "escapes" in err else 400
+            return web.json_response({"ok": False, "error": err}, status=status)
+        if not target.is_dir():
+            return web.json_response({"ok": False, "error": "Directory not found"}, status=404)
+
+        ignored = {".git", "node_modules", "__pycache__", ".pytest_cache", ".venv", "venv"}
+        entries: List[Dict[str, Any]] = []
+        try:
+            children = list(target.iterdir())
+        except OSError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=403)
+
+        children.sort(key=lambda p: (not p.is_dir(), p.name.lower()))
+        for child in children[:300]:
+            if child.name in ignored or self._is_sensitive_env_file(child.name):
+                continue
+            try:
+                st = child.stat()
+                is_dir = child.is_dir()
+                rel_item = child.resolve().relative_to(proj_root).as_posix()
+                entries.append({
+                    "name": child.name,
+                    "rel_path": rel_item,
+                    "is_dir": is_dir,
+                    "size": 0 if is_dir else st.st_size,
+                    "size_human": "" if is_dir else format_file_size(st.st_size),
+                    "mtime": st.st_mtime,
+                    "icon": "📁" if is_dir else get_file_icon(child.name),
+                    "media_kind": "dir" if is_dir else classify_media_kind(child),
+                })
+            except OSError:
+                continue
+
+        rel_cur = target.relative_to(proj_root).as_posix()
+        if rel_cur == ".":
+            rel_cur = ""
+        parent_rel = Path(rel_cur).parent.as_posix() if rel_cur else ""
+        if parent_rel == ".":
+            parent_rel = ""
+
+        chat_id = self._default_chat_id()
+        session = self.bot.session_manager.get_session(chat_id) if chat_id else None
+        eff_proj = proj or (session.active_project if session else "") or proj_root.name
+        return web.json_response({
+            "ok": True,
+            "project": eff_proj,
+            "path": rel_cur,
+            "parent": parent_rel,
+            "entries": entries,
+        })
+
+    async def _handle_files_view(self, request: web.Request) -> web.Response:
+        """Render a workspace file into syntax-highlighted HTML or media preview card."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+
+        proj = request.query.get("project", "").strip()
+        rel = request.query.get("path", "").strip()
+        if not rel:
+            return web.Response(status=400, text="Missing path query parameter")
+        proj_root, target, err = self._resolve_workspace_path(proj, rel)
+        if proj_root is None or target is None:
+            status = 403 if "restricted" in err or "escapes" in err else 400
+            return web.Response(status=status, text=err)
+        if not target.is_file():
+            return web.Response(status=404, text="File not found")
+
+        if target.suffix.lower() in (".html", ".htm"):
+            return web.Response(
+                text=target.read_text(encoding="utf-8", errors="replace"),
+                content_type="text/html",
+                charset="utf-8",
+            )
+
+        rel_norm = target.relative_to(proj_root).as_posix()
+        eff_proj = proj or proj_root.name
+        converted, html_doc, _ = render_file_to_html(target, project_name=eff_proj, rel_path=rel_norm)
+        if not converted:
+            raw_url = f"/api/files/raw?project={quote(eff_proj, safe='')}&path={quote(rel_norm, safe='/')}"
+            html_doc = render_media_preview_html(
+                target,
+                rel_path=rel_norm,
+                project_name=eff_proj,
+                lan_url=raw_url,
+            )
+        return web.Response(text=html_doc, content_type="text/html", charset="utf-8")
+
+    async def _handle_files_raw(self, request: web.Request) -> web.StreamResponse:
+        """Serve raw workspace file content (inline or attachment via ?download=1)."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+
+        proj = request.query.get("project", "").strip()
+        rel = request.query.get("path", "").strip()
+        if not rel:
+            return web.Response(status=400, text="Missing path query parameter")
+        proj_root, target, err = self._resolve_workspace_path(proj, rel)
+        if proj_root is None or target is None:
+            status = 403 if "restricted" in err or "escapes" in err else 400
+            return web.Response(status=status, text=err)
+        if not target.is_file():
+            return web.Response(status=404, text="File not found")
+
+        headers: Dict[str, str] = {}
+        if request.query.get("download", "").strip() in ("1", "true", "yes"):
+            safe_name = target.name.replace('"', "")
+            headers["Content-Disposition"] = f'attachment; filename="{safe_name}"'
+        return web.FileResponse(target, headers=headers)

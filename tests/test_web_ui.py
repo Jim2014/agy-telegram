@@ -508,3 +508,77 @@ async def test_web_ui_session_settings_usage_reset_and_project_crud(
             web_bot.client.send_message.assert_not_called()
     finally:
         await web_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_web_ui_workspace_file_browser_viewer_and_security(
+    web_bot: AgyTelegramBot,
+    tmp_path: Path,
+) -> None:
+    proj_dir = tmp_path / "demoapp"
+    (proj_dir / "src").mkdir(parents=True)
+    (proj_dir / "src" / "app.py").write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
+    (proj_dir / "README.md").write_text("# Demo\n\nHello world\n", encoding="utf-8")
+    (proj_dir / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+    (proj_dir / ".env").write_text("BOT_TOKEN=secret\n", encoding="utf-8")
+    (proj_dir / ".env.example").write_text("BOT_TOKEN=placeholder\n", encoding="utf-8")
+
+    outside = tmp_path / "secret.txt"
+    outside.write_text("do not leak", encoding="utf-8")
+
+    web_bot.session_manager.create_project(100, "demoapp", str(proj_dir))
+    web_bot.control_plane.register_project("demoapp", str(proj_dir), chat_id=100)
+
+    port = await web_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            async with client.post(f"{base_url}/api/auth", json={"token": "test-secret-token"}) as resp:
+                assert resp.status == 200
+
+            # 1. Root listing omits .env but includes .env.example, src/, README.md
+            async with client.get(f"{base_url}/api/files?project=demoapp") as resp:
+                assert resp.status == 200
+                flist = await resp.json()
+                names = [e["name"] for e in flist["entries"]]
+                assert "src" in names
+                assert "README.md" in names
+                assert ".env.example" in names
+                assert ".env" not in names
+
+            # Subdirectory listing
+            async with client.get(f"{base_url}/api/files?project=demoapp&path=src") as resp:
+                assert resp.status == 200
+                sub = await resp.json()
+                assert sub["path"] == "src"
+                assert sub["entries"][0]["rel_path"] == "src/app.py"
+
+            # 2. Pygments / HTML view renders code & media preview cleanly
+            async with client.get(f"{base_url}/api/files/view?project=demoapp&path=src/app.py") as resp:
+                assert resp.status == 200
+                view_html = await resp.text()
+                assert "greet" in view_html
+                assert "<html" in view_html.lower()
+
+            async with client.get(f"{base_url}/api/files/view?project=demoapp&path=logo.png") as resp:
+                assert resp.status == 200
+                img_html = await resp.text()
+                assert "logo.png" in img_html
+
+            # 3. Raw download & inline serving
+            async with client.get(f"{base_url}/api/files/raw?project=demoapp&path=src/app.py&download=1") as resp:
+                assert resp.status == 200
+                assert "attachment" in resp.headers.get("Content-Disposition", "")
+                assert "def greet" in await resp.text()
+
+            # 4. Path traversal & .env blocking
+            for bad_url in (
+                f"{base_url}/api/files?project=demoapp&path=../",
+                f"{base_url}/api/files/view?project=demoapp&path=../secret.txt",
+                f"{base_url}/api/files/raw?project=demoapp&path=.env",
+                f"{base_url}/api/files/view?project=demoapp&path=.env",
+            ):
+                async with client.get(bad_url) as resp:
+                    assert resp.status in (400, 403)
+    finally:
+        await web_bot.web_ui.stop()
