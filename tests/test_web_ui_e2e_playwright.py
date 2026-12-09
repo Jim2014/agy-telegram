@@ -320,3 +320,91 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
     finally:
         release_reply.set()
         await e2e_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_playwright_mobile_composer_upload_stages_chip_and_sends_attachment_prompt(
+    e2e_bot: AgyTelegramBot,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    playwright = pytest.importorskip("playwright.async_api")
+
+    proj_dir = tmp_path / "demoapp"
+    proj_dir.mkdir()
+    e2e_bot.session_manager.create_project(100, "demoapp", str(proj_dir))
+    e2e_bot.control_plane.register_project("demoapp", str(proj_dir), chat_id=100)
+
+    captured_prompts = []
+
+    async def quick_stream(self, prompt, **kwargs):
+        captured_prompts.append(prompt)
+        yield AgyEvent(type="init", conversation_id="conv-pw-upload")
+        yield AgyEvent(type="result", response="Received the file.", duration_seconds=0.1, usage={})
+
+    monkeypatch.setattr(AgyBridge, "run_streaming", quick_stream)
+
+    upload_src = tmp_path / "notes.txt"
+    upload_src.write_text("meeting notes", encoding="utf-8")
+
+    port = await e2e_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with playwright.async_playwright() as pw:
+            browser = await _launch_headless_browser(pw)
+            context = await browser.new_context(
+                viewport={"width": 390, "height": 844},
+                device_scale_factor=2,
+                is_mobile=True,
+                has_touch=True,
+            )
+            page = await context.new_page()
+            page_errors = []
+            console_errors = []
+            page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+            page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+            try:
+                await page.goto(f"{base_url}/?token=e2e-test-token#/chat/demoapp", wait_until="networkidle")
+                await page.locator("#chat-input").wait_for(state="visible", timeout=5000)
+
+                # Stage a file through the hidden input; the chip appears above the composer
+                await page.set_input_files("#chat-file-input", str(upload_src))
+                chip = page.locator("#pending-attachments .att-chip").filter(has_text="notes.txt")
+                await chip.wait_for(state="visible", timeout=5000)
+                await page.wait_for_function(
+                    "!document.querySelector('#pending-attachments .att-chip.uploading')",
+                    timeout=5000,
+                )
+
+                # Composer stays inside the 390px viewport
+                assert await page.evaluate("document.documentElement.scrollWidth > window.innerWidth + 2") is False
+                send_box = await page.locator("#btn-chat-send").bounding_box()
+                assert send_box is not None and send_box["x"] + send_box["width"] <= 390
+
+                # Removing the chip clears the staged attachment; re-stage and send with no text
+                await chip.locator(".att-x").click()
+                assert await page.locator("#pending-attachments .att-chip").count() == 0
+                await page.set_input_files("#chat-file-input", str(upload_src))
+                await page.locator("#pending-attachments .att-chip").filter(has_text="notes.txt").wait_for(
+                    state="visible", timeout=5000
+                )
+                await page.wait_for_function(
+                    "!document.querySelector('#pending-attachments .att-chip.uploading')",
+                    timeout=5000,
+                )
+                await page.click("#btn-chat-send")
+
+                await page.locator("#chat-messages .msg.assistant").filter(
+                    has_text="Received the file."
+                ).wait_for(state="visible", timeout=8000)
+                assert await page.locator("#pending-attachments .att-chip").count() == 0
+                assert len(captured_prompts) == 1
+                assert "[User Uploaded File]" in captured_prompts[0]
+                assert "Original File Name: notes.txt" in captured_prompts[0]
+                assert page_errors == []
+                assert console_errors == []
+            finally:
+                await context.close()
+                await browser.close()
+    finally:
+        await e2e_bot.web_ui.stop()

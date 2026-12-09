@@ -578,6 +578,63 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       padding: 0 12px;
       border-radius: 10px;
     }}
+    .attach-btn {{
+      width: 40px;
+      padding: 0;
+      flex-shrink: 0;
+      font-size: 18px;
+    }}
+    .pending-attachments {{
+      display: none;
+      gap: 6px;
+      overflow-x: auto;
+      padding: 0 0 7px;
+      -webkit-overflow-scrolling: touch;
+    }}
+    .pending-attachments.has-items {{ display: flex; }}
+    .att-chip {{
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+      max-width: 220px;
+      padding: 4px 6px 4px 4px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface-2);
+      font-size: 12px;
+    }}
+    .att-chip.uploading {{ opacity: 0.6; }}
+    .att-chip img, .att-chip .att-icon {{
+      width: 28px;
+      height: 28px;
+      border-radius: 5px;
+      object-fit: cover;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--surface);
+    }}
+    .att-chip .att-name {{
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }}
+    .att-chip .att-x {{
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font-size: 15px;
+      cursor: pointer;
+      padding: 0 3px;
+    }}
+    .msg-attachments {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 5px;
+    }}
     .log-pre {{
       background: var(--code-bg);
       padding: 10px;
@@ -771,7 +828,10 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       <div id="chat-messages" class="chat-box"></div>
 
       <div class="chat-composer">
+        <div id="pending-attachments" class="pending-attachments" aria-label="Pending attachments"></div>
         <div class="composer-row">
+          <button type="button" class="btn composer-btn attach-btn" id="btn-chat-attach" title="Attach image or file" aria-label="Attach image or file">📎</button>
+          <input type="file" id="chat-file-input" multiple hidden />
           <textarea id="chat-input" rows="1" placeholder="Message active project..."></textarea>
           <button type="button" class="btn primary composer-btn" id="btn-chat-send">🚀 Send</button>
           <button type="button" class="btn composer-btn" id="btn-chat-steer" style="display:none;" title="Steer running turn">🎯</button>
@@ -865,6 +925,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       activeProject: "",
       isStreaming: false,
       data: null,
+      pendingAttachments: [],
     }};
 
     function syncTopbarHeight() {{
@@ -1581,11 +1642,64 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
     }}
 
+    function renderPendingAttachments() {{
+      const host = document.getElementById("pending-attachments");
+      if (!host) return;
+      host.classList.toggle("has-items", state.pendingAttachments.length > 0);
+      host.innerHTML = state.pendingAttachments.map((a, i) => {{
+        const thumb = a.is_image && a.preview_url
+          ? `<img src="${{esc(a.preview_url)}}" alt="" />`
+          : `<span class="att-icon">${{a.uploading ? "⏳" : "📄"}}</span>`;
+        return `<span class="att-chip${{a.uploading ? " uploading" : ""}}" title="${{esc(a.filename)}}">`
+          + thumb
+          + `<span class="att-name">${{esc(a.filename)}}</span>`
+          + `<button type="button" class="att-x" aria-label="Remove attachment" onclick="removePendingAttachment(${{i}})">×</button>`
+          + `</span>`;
+      }}).join("");
+    }}
+
+    window.removePendingAttachment = function(idx) {{
+      state.pendingAttachments.splice(idx, 1);
+      renderPendingAttachments();
+    }};
+
+    async function uploadComposerFiles(fileList) {{
+      for (const file of Array.from(fileList || [])) {{
+        const slot = {{ id: "", filename: file.name || "file", uploading: true, is_image: false, preview_url: "" }};
+        state.pendingAttachments.push(slot);
+        renderPendingAttachments();
+        try {{
+          const fd = new FormData();
+          fd.append("file", file, file.name || "file");
+          const resp = await fetch("/api/chat/upload", {{ method: "POST", credentials: "same-origin", body: fd }});
+          if (resp.status === 401 && AUTH_REQUIRED) {{
+            document.getElementById("auth-overlay").classList.add("open");
+            throw new Error("Authentication required");
+          }}
+          const json = await resp.json().catch(() => ({{}}));
+          if (!resp.ok || json.ok === false) throw new Error(json.error || ("HTTP " + resp.status));
+          Object.assign(slot, json, {{ uploading: false }});
+        }} catch (err) {{
+          const at = state.pendingAttachments.indexOf(slot);
+          if (at !== -1) state.pendingAttachments.splice(at, 1);
+          if (err.message !== "Authentication required") toast("Upload failed: " + err.message);
+        }}
+        renderPendingAttachments();
+      }}
+    }}
+
     async function sendChatPrompt() {{
       const input = document.getElementById("chat-input");
       const prompt = input.value.trim();
       const proj = document.getElementById("chat-project-select").value || state.activeProject;
-      if (!prompt || !proj || state.isStreaming) return;
+      if (state.pendingAttachments.some((a) => a.uploading)) {{
+        toast("Upload in progress...");
+        return;
+      }}
+      const sentAttachments = state.pendingAttachments.filter((a) => a.id);
+      if ((!prompt && !sentAttachments.length) || !proj || state.isStreaming) return;
+      state.pendingAttachments = [];
+      renderPendingAttachments();
 
       clearActiveTurnUi();
       state.isStreaming = true;
@@ -1607,7 +1721,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           <span>🧑 You (web)</span>
           <span>Just now</span>
         </div>
-        <div class="msg-body">${{renderMarkdown(prompt)}}</div>
+        <div class="msg-body">${{prompt ? renderMarkdown(prompt) : ""}}${{sentAttachments.length ? `<div class="msg-attachments">${{sentAttachments.map((a) => `<span class="att-chip">${{a.is_image ? `<img src="${{esc(a.preview_url)}}" alt="" />` : '<span class="att-icon">📄</span>'}}<span class="att-name">${{esc(a.filename)}}</span></span>`).join("")}}</div>` : ""}}</div>
       `;
       box.appendChild(userBubble);
 
@@ -1654,7 +1768,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           method: "POST",
           credentials: "same-origin",
           headers: {{ "Content-Type": "application/json" }},
-          body: JSON.stringify({{ project: proj, prompt }}),
+          body: JSON.stringify({{ project: proj, prompt, attachments: sentAttachments.map((a) => a.id) }}),
         }});
         if (resp.status === 401 && AUTH_REQUIRED) {{
           document.getElementById("auth-overlay").classList.add("open");
@@ -2045,6 +2159,13 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
     }});
     document.getElementById("btn-chat-send").addEventListener("click", sendChatPrompt);
+    const chatFileInputEl = document.getElementById("chat-file-input");
+    document.getElementById("btn-chat-attach").addEventListener("click", () => chatFileInputEl.click());
+    chatFileInputEl.addEventListener("change", () => {{
+      const files = Array.from(chatFileInputEl.files || []);
+      chatFileInputEl.value = "";
+      uploadComposerFiles(files);
+    }});
 
     document.getElementById("btn-chat-steer").addEventListener("click", async () => {{
       const inst = window.prompt("Steer instruction for running turn:");

@@ -11,6 +11,7 @@ import asyncio
 import hmac
 import json
 import logging
+import mimetypes
 import os
 import re
 import secrets
@@ -37,6 +38,12 @@ from gateway.web_ui_template import render_web_ui_spa
 logger = logging.getLogger(__name__)
 
 AUTH_COOKIE_NAME = "agy_web_token"
+
+# Maximum size of a single file uploaded from the chat composer (matches Telegram Bot API limit).
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_ATTACHMENTS_PER_PROMPT = 8
+UPLOAD_PREFIX = "web_"
+_UPLOAD_NAME_RE = re.compile(r"^web_(\d{9,12})_([0-9a-f]{6})_(.+)$")
 
 
 def _chmod_0600(path: Path) -> None:
@@ -201,6 +208,11 @@ class WebUIServer:
         runtime_dir = getattr(self.bot, "_runtime_dir", Path("runtime"))
         return Path(runtime_dir) / "voice"
 
+    def _uploads_dir(self) -> Path:
+        """Directory receiving chat composer uploads (same location Telegram documents use)."""
+        runtime_dir = getattr(self.bot, "_runtime_dir", Path("runtime"))
+        return Path(runtime_dir) / "documents"
+
     def _build_app(self) -> web.Application:
         app = web.Application()
         app.router.add_get("/", self._handle_index)
@@ -223,6 +235,8 @@ class WebUIServer:
         app.router.add_post("/api/chat/steer", self._handle_chat_steer)
         app.router.add_post("/api/chat/stop", self._handle_chat_stop)
         app.router.add_post("/api/chat/reset", self._handle_chat_reset)
+        app.router.add_post("/api/chat/upload", self._handle_chat_upload)
+        app.router.add_get("/api/uploads/{filename}", self._handle_upload_file)
         app.router.add_get("/api/reports", self._handle_reports_list)
         app.router.add_get("/reports/{filename}", self._handle_report_file)
         app.router.add_get("/api/logs", self._handle_logs)
@@ -553,6 +567,11 @@ class WebUIServer:
             return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
 
         prompt = str((body or {}).get("prompt") or "").strip()
+        raw_attachments = (body or {}).get("attachments") or []
+        if raw_attachments:
+            prompt, att_err = self._compose_attachment_prompt(prompt, raw_attachments)
+            if att_err:
+                return web.json_response({"ok": False, "error": att_err}, status=400)
         if not prompt:
             return web.json_response({"ok": False, "error": "Prompt cannot be empty"}, status=400)
 
@@ -633,6 +652,159 @@ class WebUIServer:
         except Exception:
             pass
         return response
+
+    @staticmethod
+    def _sanitize_upload_name(raw_name: str) -> str:
+        """Reduce a client-supplied filename to a safe basename."""
+        base = (raw_name or "").replace("\\", "/").split("/")[-1].strip()
+        base = re.sub(r"[^A-Za-z0-9._ -]", "_", base).strip(" .")
+        base = re.sub(r"\s+", "_", base)
+        base = re.sub(r"\.{2,}", ".", base)
+        if not base or base in (".", ".."):
+            base = "upload"
+        if len(base) > 100:
+            stem, dot, ext = base.rpartition(".")
+            if dot and len(ext) <= 10:
+                base = stem[: 100 - len(ext) - 1] + "." + ext
+            else:
+                base = base[:100]
+        return base
+
+    def _resolve_upload(self, stored_name: str) -> Optional[Path]:
+        """Resolve a stored upload name to a real file, or None if invalid/unknown."""
+        name = str(stored_name or "")
+        if not _UPLOAD_NAME_RE.match(name):
+            return None
+        up_dir = self._uploads_dir().resolve()
+        try:
+            target = (up_dir / name).resolve()
+            target.relative_to(up_dir)
+        except (OSError, ValueError):
+            return None
+        return target if target.is_file() else None
+
+    def _upload_metadata(self, path: Path) -> Dict[str, Any]:
+        m = _UPLOAD_NAME_RE.match(path.name)
+        original = m.group(3) if m else path.name
+        mime_type = mimetypes.guess_type(original)[0] or "application/octet-stream"
+        size = path.stat().st_size
+        return {
+            "id": path.name,
+            "filename": original,
+            "abs_path": str(path.resolve()),
+            "size": size,
+            "size_human": format_file_size(size),
+            "mime_type": mime_type,
+            "is_image": mime_type in ("image/png", "image/jpeg", "image/gif", "image/webp"),
+            "preview_url": f"/api/uploads/{quote(path.name, safe='')}",
+        }
+
+    def _compose_attachment_prompt(
+        self,
+        caption: str,
+        attachments: Any,
+    ) -> Tuple[str, str]:
+        """Build the agy prompt for uploaded files (mirrors the Telegram document prompt)."""
+        if not isinstance(attachments, list):
+            return "", "attachments must be a list"
+        if len(attachments) > MAX_ATTACHMENTS_PER_PROMPT:
+            return "", f"Too many attachments (max {MAX_ATTACHMENTS_PER_PROMPT})"
+        metas: List[Dict[str, Any]] = []
+        for item in attachments:
+            path = self._resolve_upload(str(item))
+            if path is None:
+                return "", "Unknown or expired attachment"
+            metas.append(self._upload_metadata(path))
+
+        lines = [
+            "📎 [User Uploaded File]" if len(metas) == 1 else f"📎 [User Uploaded Files: {len(metas)}]",
+            "The user sent " + ("a file" if len(metas) == 1 else "files") + " from the Web UI:",
+        ]
+        for meta in metas:
+            lines.append(f"• Original File Name: {meta['filename']}")
+            lines.append(f"• Local File Path: {meta['abs_path']}")
+            lines.append(f"• File Size: {meta['size']} bytes")
+            lines.append(f"• MIME Type: {meta['mime_type']}")
+        if caption:
+            lines.append(f"• User Instructions/Caption: {caption}")
+        lines.append("")
+        lines.append("Please inspect " + ("this file" if len(metas) == 1 else "these files") + " and execute the requested task.")
+        return "\n".join(lines), ""
+
+    async def _handle_chat_upload(self, request: web.Request) -> web.Response:
+        """Receive one multipart file from the chat composer and stage it for the next prompt."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        if not request.content_type.startswith("multipart/"):
+            return web.json_response({"ok": False, "error": "Expected multipart/form-data"}, status=400)
+
+        try:
+            reader = await request.multipart()
+            field = await reader.next()
+            while field is not None and getattr(field, "name", "") != "file":
+                field = await reader.next()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Malformed multipart body"}, status=400)
+        if field is None or not getattr(field, "filename", None):
+            return web.json_response({"ok": False, "error": "Missing 'file' field"}, status=400)
+
+        safe_name = self._sanitize_upload_name(field.filename)
+        up_dir = self._uploads_dir()
+        up_dir.mkdir(parents=True, exist_ok=True)
+        stored = f"{UPLOAD_PREFIX}{int(time.time())}_{secrets.token_hex(3)}_{safe_name}"
+        dest = up_dir / stored
+
+        total = 0
+        try:
+            with dest.open("wb") as fh:
+                while True:
+                    chunk = await field.read_chunk(64 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_UPLOAD_BYTES:
+                        raise ValueError("too large")
+                    fh.write(chunk)
+        except ValueError:
+            dest.unlink(missing_ok=True)
+            return web.json_response(
+                {"ok": False, "error": f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload limit"},
+                status=413,
+            )
+        except Exception as exc:
+            dest.unlink(missing_ok=True)
+            logger.warning("Web UI upload failed: %s", exc)
+            return web.json_response({"ok": False, "error": "Upload failed"}, status=500)
+
+        if total == 0:
+            dest.unlink(missing_ok=True)
+            return web.json_response({"ok": False, "error": "Empty file"}, status=400)
+
+        _chmod_0600(dest)
+        meta = self._upload_metadata(dest)
+        meta["ok"] = True
+        return web.json_response(meta)
+
+    async def _handle_upload_file(self, request: web.Request) -> web.StreamResponse:
+        """Serve a previously uploaded composer file (only web_* uploads, never Telegram documents)."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        path = self._resolve_upload(request.match_info.get("filename", ""))
+        if path is None:
+            return web.Response(status=404, text="Upload not found")
+        meta = self._upload_metadata(path)
+        headers = {
+            "Content-Type": meta["mime_type"],
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; img-src 'self'; sandbox",
+            "Cache-Control": "private, max-age=3600",
+        }
+        if not meta["is_image"]:
+            safe = meta["filename"].replace('"', "")
+            headers["Content-Disposition"] = f'attachment; filename="{safe}"'
+        return web.FileResponse(path, headers=headers)
 
     async def _handle_chat_steer(self, request: web.Request) -> web.Response:
         denied = self._require_auth_or_401(request)

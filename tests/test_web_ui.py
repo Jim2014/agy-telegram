@@ -634,3 +634,141 @@ async def test_web_ui_voice_audio_endpoint_synthesizes_and_caches_mp3(
                 assert resp.status == 404
     finally:
         await web_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_web_ui_chat_file_upload_attachment_prompt_and_security(
+    web_bot: AgyTelegramBot,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    proj_dir = tmp_path / "demoapp"
+    proj_dir.mkdir()
+    web_bot.session_manager.create_project(100, "demoapp", str(proj_dir))
+
+    captured_prompts = []
+
+    async def mock_stream(self, prompt, **kwargs):
+        captured_prompts.append(prompt)
+        yield AgyEvent(type="init", conversation_id="conv-upload-1")
+        yield AgyEvent(type="result", response="Got your file", duration_seconds=0.1, usage={})
+
+    monkeypatch.setattr(AgyBridge, "run_streaming", mock_stream)
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+    port = await web_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+
+        # Unauthenticated upload and download are rejected
+        async with aiohttp.ClientSession() as anon:
+            form = aiohttp.FormData()
+            form.add_field("file", b"x", filename="a.txt", content_type="text/plain")
+            async with anon.post(f"{base_url}/api/chat/upload", data=form) as resp:
+                assert resp.status == 401
+            async with anon.get(f"{base_url}/api/uploads/web_1700000000_abcdef_a.txt") as resp:
+                assert resp.status == 401
+
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            async with client.post(f"{base_url}/api/auth", json={"token": "test-secret-token"}) as resp:
+                assert resp.status == 200
+
+            # 1. Image upload with a hostile filename is sanitized and stored under runtime/documents
+            form = aiohttp.FormData()
+            form.add_field("file", png_bytes, filename="../../etc/pho to!.png", content_type="image/png")
+            async with client.post(f"{base_url}/api/chat/upload", data=form) as resp:
+                assert resp.status == 200
+                img = await resp.json()
+            assert img["ok"] is True
+            assert img["is_image"] is True
+            assert img["mime_type"] == "image/png"
+            assert img["size"] == len(png_bytes)
+            assert "/" not in img["filename"] and ".." not in img["filename"]
+            stored = Path(img["abs_path"])
+            assert stored.parent == (tmp_path / "documents").resolve()
+            assert stored.read_bytes() == png_bytes
+            assert stat.S_IMODE(os.stat(stored).st_mode) == 0o600
+
+            # 2. Document upload
+            form = aiohttp.FormData()
+            form.add_field("file", b"hello,world\n1,2\n", filename="data.csv", content_type="text/csv")
+            async with client.post(f"{base_url}/api/chat/upload", data=form) as resp:
+                assert resp.status == 200
+                doc = await resp.json()
+            assert doc["is_image"] is False
+            assert doc["filename"] == "data.csv"
+
+            # 3. Serving: image inline, document as attachment, hardened headers
+            async with client.get(f"{base_url}{img['preview_url']}") as resp:
+                assert resp.status == 200
+                assert resp.headers.get("X-Content-Type-Options") == "nosniff"
+                assert "attachment" not in resp.headers.get("Content-Disposition", "")
+                assert (await resp.read()) == png_bytes
+            async with client.get(f"{base_url}{doc['preview_url']}") as resp:
+                assert resp.status == 200
+                assert "attachment" in resp.headers.get("Content-Disposition", "")
+
+            # 4. Telegram documents and path traversal are never exposed
+            (tmp_path / "documents" / "doc_100_secret.txt").write_text("telegram private", encoding="utf-8")
+            for bad in ("doc_100_secret.txt", "..%2Fsessions.json", "web_1_x_y"):
+                async with client.get(f"{base_url}/api/uploads/{bad}") as resp:
+                    assert resp.status == 404
+
+            # 5. Empty file, missing field, and wrong content type are rejected
+            form = aiohttp.FormData()
+            form.add_field("file", b"", filename="empty.txt", content_type="text/plain")
+            async with client.post(f"{base_url}/api/chat/upload", data=form) as resp:
+                assert resp.status == 400
+            form = aiohttp.FormData()
+            form.add_field("other", b"abc", filename="x.txt", content_type="text/plain")
+            async with client.post(f"{base_url}/api/chat/upload", data=form) as resp:
+                assert resp.status == 400
+            async with client.post(f"{base_url}/api/chat/upload", json={"a": 1}) as resp:
+                assert resp.status == 400
+
+            # 6. Oversized upload is rejected with 413 and leaves no partial file behind
+            monkeypatch.setattr("gateway.web_ui.MAX_UPLOAD_BYTES", 1024)
+            before = sorted(p.name for p in (tmp_path / "documents").iterdir())
+            form = aiohttp.FormData()
+            form.add_field("file", b"z" * 4096, filename="big.bin", content_type="application/octet-stream")
+            async with client.post(f"{base_url}/api/chat/upload", data=form) as resp:
+                assert resp.status == 413
+            assert sorted(p.name for p in (tmp_path / "documents").iterdir()) == before
+
+            # 7. Forged attachment ids are rejected before any turn starts
+            async with client.post(
+                f"{base_url}/api/chat/send",
+                json={"project": "demoapp", "prompt": "x", "attachments": ["../../etc/passwd"]},
+            ) as resp:
+                assert resp.status == 400
+            assert captured_prompts == []
+
+            # 8. Sending with attachments (and no caption) builds the standard attachment prompt
+            async with client.post(
+                f"{base_url}/api/chat/send",
+                json={"project": "demoapp", "prompt": "", "attachments": [img["id"], doc["id"]]},
+            ) as resp:
+                assert resp.status == 200
+                await resp.text()
+            assert len(captured_prompts) == 1
+            sent = captured_prompts[0]
+            assert "[User Uploaded Files: 2]" in sent
+            assert f"Local File Path: {img['abs_path']}" in sent
+            assert "Original File Name: data.csv" in sent
+            assert "MIME Type: image/png" in sent
+
+            # 9. Caption is preserved alongside a single attachment
+            async with client.post(
+                f"{base_url}/api/chat/send",
+                json={"project": "demoapp", "prompt": "What is in this?", "attachments": [doc["id"]]},
+            ) as resp:
+                assert resp.status == 200
+                await resp.text()
+            assert "[User Uploaded File]" in captured_prompts[1]
+            assert "User Instructions/Caption: What is in this?" in captured_prompts[1]
+
+            # 10. Empty prompt without attachments is still rejected
+            async with client.post(f"{base_url}/api/chat/send", json={"project": "demoapp", "prompt": ""}) as resp:
+                assert resp.status == 400
+    finally:
+        await web_bot.web_ui.stop()
