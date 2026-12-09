@@ -92,6 +92,7 @@ class WebUIServer:
         self._runner: Optional[web.AppRunner] = None
         self._site: Optional[web.TCPSite] = None
         self.is_running = False
+        self.boot_id: str = secrets.token_hex(6)
         self._skills_cache: Optional[Tuple[float, List[Dict[str, Any]]]] = None
         self._quota_cache: Optional[Tuple[float, Dict[str, Any]]] = None
 
@@ -355,7 +356,9 @@ class WebUIServer:
             },
         )
         await response.prepare(request)
-        await response.write(b'data: {"type":"connected"}\n\n')
+        await response.write(
+            f'data: {json.dumps({"type": "connected", "boot_id": self.boot_id})}\n\n'.encode("utf-8")
+        )
 
         event_bus = getattr(self.bot, "event_bus", None)
         if event_bus is None:
@@ -414,6 +417,7 @@ class WebUIServer:
         usage = self.bot.core.get_session_usage(chat_id) if (chat_id and hasattr(self.bot, "core")) else {}
         return web.json_response({
             "ok": True,
+            "boot_id": self.boot_id,
             "chat_id": chat_id,
             "active_project": session.active_project if session else None,
             "model": (session.model if session else None) or getattr(self.bot.config, "default_model", ""),

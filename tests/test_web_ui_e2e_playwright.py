@@ -183,6 +183,10 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                     state="attached",
                     timeout=5000,
                 )
+                await page.wait_for_function(
+                    "() => !document.getElementById('conn-dot')?.classList.contains('offline')",
+                    timeout=5000,
+                )
                 topbar_box = await page.locator(".topbar").bounding_box()
                 assert topbar_box is not None and topbar_box["height"] <= 60
                 has_overflow = await page.evaluate(

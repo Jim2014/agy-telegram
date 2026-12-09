@@ -1037,3 +1037,25 @@ async def test_web_ui_reply_meta_persists_model_effort_tokens_and_quota(
             assert asst_msg["meta"] == meta
     finally:
         await web_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_web_ui_boot_id_in_state_and_sse_connected(web_bot: AgyTelegramBot) -> None:
+    port = await web_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            async with client.post(f"{base_url}/api/auth", json={"token": "test-secret-token"}) as resp:
+                assert resp.status == 200
+            async with client.get(f"{base_url}/api/state") as resp:
+                assert resp.status == 200
+                state_data = await resp.json()
+                assert state_data["boot_id"] == web_bot.web_ui.boot_id
+            async with client.get(f"{base_url}/api/events") as resp:
+                assert resp.status == 200
+                line = await resp.content.readline()
+                ev = json.loads(line.decode("utf-8").removeprefix("data: ").strip())
+                assert ev["type"] == "connected"
+                assert ev["boot_id"] == web_bot.web_ui.boot_id
+    finally:
+        await web_bot.web_ui.stop()

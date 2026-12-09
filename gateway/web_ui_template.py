@@ -112,6 +112,24 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       background: #f59e0b;
     }}
     .busy-dot.active {{ display: block; }}
+    .conn-dot {{
+      flex: 0 0 auto;
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: #22c55e;
+      box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.2);
+      cursor: pointer;
+    }}
+    .conn-dot.offline {{
+      background: #ef4444;
+      box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.25);
+      animation: conn-pulse 1.2s ease-in-out infinite;
+    }}
+    @keyframes conn-pulse {{
+      0%, 100% {{ opacity: 1; }}
+      50% {{ opacity: 0.35; }}
+    }}
     .nav-menu {{
       display: none;
       position: fixed;
@@ -895,6 +913,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         <option value="full">TG: Full</option>
         <option value="off">TG: Off</option>
       </select>
+      <span id="conn-dot" class="conn-dot offline" title="Connecting..." role="status" aria-label="Connection status"></span>
     </div>
     <div class="subbar" id="subbar">
       <button type="button" class="btn icon-btn menu-btn" id="btn-subpage-back" aria-label="Back to chat" title="Back to chat">←</button>
@@ -1531,9 +1550,33 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
     }}
 
+    let serverBootId = null;
+    let sseDisconnected = false;
+    function setConnStatus(online) {{
+      const dot = document.getElementById("conn-dot");
+      if (!dot) return;
+      dot.classList.toggle("offline", !online);
+      dot.title = online ? "Connected" : "Disconnected — reconnecting...";
+      dot.setAttribute("aria-label", dot.title);
+    }}
+    function handleServerBootId(newBootId) {{
+      if (!newBootId) return;
+      if (serverBootId && serverBootId !== newBootId) {{
+        serverBootId = newBootId;
+        if (!state.isStreaming) {{
+          toast("Gateway restarted — refreshing...");
+          setTimeout(() => window.location.reload(), 250);
+        }}
+        return true;
+      }}
+      serverBootId = newBootId;
+      return false;
+    }}
+
     async function refreshState() {{
       try {{
         const res = await apiFetch("/api/state");
+        if (handleServerBootId(res.boot_id)) return;
         state.data = res;
         if (!state.activeProject) {{
           state.activeProject = res.active_project || (res.projects[0] ? res.projects[0].name : "");
@@ -2683,7 +2726,19 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         eventSource.onmessage = (msg) => {{
           try {{
             const ev = JSON.parse(msg.data);
-            if (!ev || ev.type === "connected") return;
+            if (!ev) return;
+            if (ev.type === "connected") {{
+              setConnStatus(true);
+              if (handleServerBootId(ev.boot_id)) return;
+              if (sseDisconnected) {{
+                sseDisconnected = false;
+                refreshState();
+                if (state.activeTab === "chat" && !state.isStreaming) {{
+                  loadChatHistory();
+                }}
+              }}
+              return;
+            }}
             if (ev.type === "project.updated" || ev.type === "schedule.updated" || ev.type === "notification" || ev.type === "settings.updated" || ev.type === "session.updated") {{
               refreshState();
             }} else if (
@@ -2735,6 +2790,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           }} catch (e) {{}}
         }};
         eventSource.onerror = () => {{
+          sseDisconnected = true;
+          setConnStatus(false);
           if (eventSource) {{
             eventSource.close();
             eventSource = null;
@@ -2743,11 +2800,22 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             eventReconnectTimer = setTimeout(() => {{
               eventReconnectTimer = null;
               if (state.data) connectEventStream();
-            }}, 3000);
+            }}, 2000);
           }}
         }};
       }} catch (e) {{}}
     }}
+    document.getElementById("conn-dot")?.addEventListener("click", () => {{
+      if (!eventSource) connectEventStream();
+      refreshState();
+      if (state.activeTab === "chat" && !state.isStreaming) loadChatHistory();
+      toast(document.getElementById("conn-dot")?.classList.contains("offline") ? "Reconnecting..." : "Connected");
+    }});
+    document.addEventListener("visibilitychange", () => {{
+      if (!document.hidden && state.data && !eventSource) {{
+        connectEventStream();
+      }}
+    }});
 
     document.addEventListener("visibilitychange", () => {{
       if (document.visibilityState === "visible" && state.data) {{
