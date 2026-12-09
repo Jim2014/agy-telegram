@@ -527,6 +527,7 @@ Each Python module is single-purpose and supports standalone CLI verification:
 ### Design Documents
 
 - [docs/cross_project_mesh_design.md](docs/cross_project_mesh_design.md): Cross-project decentralized `AGY_IPC` protocol and Telegram pinned expandable card architecture.
+- [docs/multi_channel_core_architecture.md](docs/multi_channel_core_architecture.md): Three-layer decoupled core architecture (`GatewayCore`, SQLite `messages`, lossless `EventBus`, and thin Web UI / Telegram adapters).
 - [ROADMAP.md](ROADMAP.md): Project milestones and feature roadmap.
 
 ---
