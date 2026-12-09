@@ -52,6 +52,8 @@ from gateway.commands import (
 )
 from gateway.config import COMPACT_TURN_REMINDER, Config
 from gateway.control_plane import ControlPlaneDB
+from gateway.core import GatewayCore, html_to_plain
+from gateway.event_bus import EventBus
 from gateway.pairing import PairingManager
 from gateway.scheduler import ScheduledTask, TaskScheduler, is_quiet_heartbeat_reply
 from gateway.lan_media import LanMediaServer, build_external_lan_url
@@ -155,6 +157,21 @@ class AgyTelegramBot:
             bus_sock_cfg = str(self._runtime_dir / "bus.sock")
 
         self.control_plane = ControlPlaneDB(db_path=cp_db_cfg)
+        self.control_plane.migrate_legacy_chat_history(self._runtime_dir / "web_chat_history.json")
+        self.event_bus = EventBus()
+        self.core = GatewayCore(
+            config=config,
+            session_manager=self.session_manager,
+            control_plane=self.control_plane,
+            scheduler=self.scheduler,
+            event_bus=self.event_bus,
+            active_bridges=self.active_bridges,
+            chat_locks=self._chat_locks,
+            runtime_dir=self._runtime_dir,
+            turn_lock_file=self._turn_lock_file,
+            default_chat_id_provider=self._default_chat_id_provider,
+        )
+        self.event_bus.add_listener(self._on_core_event)
         self.bus_server = BusServer(
             socket_path=bus_sock_cfg,
             control_plane=self.control_plane,
@@ -177,6 +194,49 @@ class AgyTelegramBot:
             token=getattr(config, "web_ui_token", ""),
             token_file=web_tok_file,
         )
+
+    async def _on_core_event(self, event: Dict[str, Any]) -> None:
+        """Handle EventBus notifications for Web-to-Telegram synchronization."""
+        if event.get("type") != "turn.done" or event.get("source") != "web":
+            return
+        sync_mode = str(getattr(self.config, "telegram_sync_web_turns", "summary") or "summary").strip().lower()
+        if sync_mode == "off":
+            return
+        chat_id = int(event.get("chat_id") or 0) or (self._default_chat_id_provider() or 0)
+        if not chat_id or not self.is_chat_authorized(chat_id):
+            return
+
+        proj = str(event.get("project") or "default")
+        payload = event.get("payload") or {}
+        reply_text = str(payload.get("text") or "").strip()
+        user_prompt = str(payload.get("user_prompt") or "").strip()
+        dur_sec = float(payload.get("duration_seconds") or 0.0)
+        if not reply_text:
+            return
+
+        prompt_prev = user_prompt.replace("\n", " ")[:120]
+        if len(user_prompt) > 120:
+            prompt_prev += "..."
+        link = self.get_web_ui_link(fragment=f"/chat/{proj}", label=f"Open {proj} in Web UI")
+
+        if sync_mode == "full":
+            header = f"🌐 <b>[Web · {escape_html(proj)}]</b>"
+            if prompt_prev:
+                header += f"\n<i>Prompt: {escape_html(prompt_prev)}</i>"
+            body = format_final_result(reply_text, duration_seconds=dur_sec, project_name=proj)
+            full_msg = f"{header}\n\n{body}{link}"
+        else:
+            clean_prev = reply_text.strip()
+            if len(clean_prev) > 360:
+                clean_prev = clean_prev[:357] + "..."
+            lines = [f"🌐 <b>[Web Turn · {escape_html(proj)}]</b> <i>({dur_sec:.1f}s)</i>"]
+            if prompt_prev:
+                lines.append(f"• <b>Prompt:</b> <i>{escape_html(prompt_prev)}</i>")
+            lines.append(f"\n{escape_html(clean_prev)}")
+            full_msg = "\n".join(lines) + link
+
+        for chunk in split_text_chunks(full_msg, chunk_size=4000):
+            await self._safe_send_message(chat_id=chat_id, text=chunk)
 
     def get_web_ui_link(
         self,
@@ -242,6 +302,13 @@ class AgyTelegramBot:
                 text=chunk,
                 reply_markup=markup if idx == len(chunks) - 1 else None,
             )
+        self.event_bus.publish(
+            event_type="notification",
+            project=project,
+            chat_id=chat_id,
+            source="bus",
+            payload={"level": level, "title": title, "message": message},
+        )
 
     async def _handle_bus_schedule_receipt(
         self,
@@ -1588,7 +1655,6 @@ class AgyTelegramBot:
             self.active_reply_to_ids[chat_id] = reply_to_id
 
         active_proj = session.active_project or "default"
-        self.web_ui.record_chat_message(active_proj, "user", prompt, source="telegram")
         effective_model = session.model or self.config.default_model or None
         effective_effort = session.effort or self.config.default_effort or None
         effective_permission_preset = session.get_permission_preset(
@@ -1632,6 +1698,23 @@ class AgyTelegramBot:
         thinking_tokens = 0
         total_duration = 0.0
 
+        self.core.record_user_message(
+            project=active_proj,
+            text=prompt,
+            source="telegram",
+            chat_id=chat_id,
+            conversation_id=conv_id or "",
+            turn_id=turn_trace_id,
+        )
+        self.event_bus.publish(
+            event_type="turn.start",
+            project=active_proj,
+            chat_id=chat_id,
+            turn_id=turn_trace_id,
+            source="telegram",
+            payload={"model": effective_model or "default", "effort": effective_effort or ""},
+        )
+
         try:
             async for event in bridge.run_streaming(
                 prompt=prompt,
@@ -1664,6 +1747,19 @@ class AgyTelegramBot:
                             tool_events[-1] = t_summary
                         else:
                             tool_events.append(t_summary)
+                        self.event_bus.publish(
+                            event_type="turn.tool",
+                            project=active_proj,
+                            chat_id=chat_id,
+                            turn_id=turn_trace_id,
+                            source="telegram",
+                            payload={
+                                "step_index": event.step_index,
+                                "tool_name": event.tool_name,
+                                "state": event.tool_state,
+                                "summary": html_to_plain(t_summary),
+                            },
+                        )
 
                     if event.tool_name == "ask_question":
                         params = event.tool_info.get("parameters", {}) if isinstance(event.tool_info, dict) else {}
@@ -1687,6 +1783,15 @@ class AgyTelegramBot:
                 elif event.type in ("text", "text_delta"):
                     delta = event.text_delta or getattr(event, "content", "") or ""
                     accumulated_text += delta
+                    if delta:
+                        self.event_bus.publish(
+                            event_type="turn.delta",
+                            project=active_proj,
+                            chat_id=chat_id,
+                            turn_id=turn_trace_id,
+                            source="telegram",
+                            payload={"text": delta},
+                        )
 
                 elif event.type == "turn_complete":
                     # Intermediate completion of a turn when follow-up steered turns are queued
@@ -1956,7 +2061,22 @@ class AgyTelegramBot:
                 actions_markup["inline_keyboard"].insert(0, [voice_btn])
 
             if clean_text:
-                self.web_ui.record_chat_message(active_proj, "assistant", clean_text, source="telegram")
+                actions_dicts = [{"label": a.label, "action": a.action} for a in action_items] if action_items else []
+                voice_dict = {"text": voice_block.text, "lang": voice_block.lang} if voice_block else {}
+                self.core.record_assistant_message(
+                    project=active_proj,
+                    content=clean_text,
+                    source="telegram",
+                    chat_id=chat_id,
+                    conversation_id=conv_id or "",
+                    turn_id=turn_trace_id,
+                    raw_content=accumulated_text,
+                    actions=actions_dicts,
+                    voice=voice_dict,
+                    duration_ms=turn_duration * 1000.0,
+                    tokens=total_tokens,
+                    user_prompt=prompt,
+                )
 
             final_formatted = format_final_result(
                 response_text=clean_text,
@@ -2098,6 +2218,14 @@ class AgyTelegramBot:
         except asyncio.CancelledError:
             turn_status = "CANCELLED"
             turn_error = "Task cancelled"
+            self.event_bus.publish(
+                event_type="turn.cancelled",
+                project=active_proj,
+                chat_id=chat_id,
+                turn_id=turn_trace_id,
+                source="telegram",
+                payload={"reason": "Task cancelled"},
+            )
             logger.info("Prompt task cancelled for chat %s", chat_id)
             target_msg_id = self.active_progress_messages.get(chat_id, msg_id)
             target_reply_id = self.active_reply_to_ids.get(chat_id, reply_to_id)
@@ -2113,6 +2241,14 @@ class AgyTelegramBot:
         except Exception as e:
             turn_status = "ERROR"
             turn_error = str(e)[:500]
+            self.event_bus.publish(
+                event_type="turn.error",
+                project=active_proj,
+                chat_id=chat_id,
+                turn_id=turn_trace_id,
+                source="telegram",
+                payload={"error": str(e)},
+            )
             logger.error("Error executing prompt for chat %s: %s", chat_id, e, exc_info=True)
             target_msg_id = self.active_progress_messages.get(chat_id, msg_id)
             target_reply_id = self.active_reply_to_ids.get(chat_id, reply_to_id)
@@ -2374,6 +2510,13 @@ class AgyTelegramBot:
         full_msg = header + body_txt + self.get_web_ui_link(fragment=f"/chat/{proj_name}", label=f"Open {proj_name} in Web UI")
         for chunk in split_text_chunks(full_msg, chunk_size=4000):
             await self._safe_send_message(chat_id=task.chat_id, text=chunk)
+        self.event_bus.publish(
+            event_type="notification",
+            project=proj_name,
+            chat_id=task.chat_id,
+            source="scheduler",
+            payload={"level": "error" if is_error else "info", "title": f"{task.kind}: {task.task_id}", "message": run_summary},
+        )
 
 
 if __name__ == "__main__":

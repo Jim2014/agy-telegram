@@ -159,6 +159,7 @@ class Config:
     web_ui_public_host: str = ""
     web_ui_token: str = ""
     web_ui_token_file: str = "runtime/web_ui_token.txt"
+    telegram_sync_web_turns: str = "summary"  # "summary" | "full" | "off"
 
     @classmethod
     def load(cls, env_path: str | Path | None = None) -> Config:
@@ -312,6 +313,13 @@ class Config:
             os.getenv("WEB_UI_TOKEN_FILE", "runtime/web_ui_token.txt").strip()
             or "runtime/web_ui_token.txt"
         )
+        raw_sync_web = os.getenv("TELEGRAM_SYNC_WEB_TURNS", "summary").strip().lower()
+        if raw_sync_web in ("full", "all"):
+            telegram_sync_web_turns = "full"
+        elif raw_sync_web in ("off", "none", "disable", "disabled", "false"):
+            telegram_sync_web_turns = "off"
+        else:
+            telegram_sync_web_turns = "summary"
 
         return cls(
             bot_token=bot_token,
@@ -361,6 +369,7 @@ class Config:
             web_ui_public_host=web_ui_public_host,
             web_ui_token=web_ui_token,
             web_ui_token_file=web_ui_token_file,
+            telegram_sync_web_turns=telegram_sync_web_turns,
         )
 
     def is_token_valid(self) -> bool:

@@ -1801,7 +1801,16 @@ async def handle_cmd_board(
             )
             return
         target_status = {"pause": "paused", "stop": "stopped", "resume": "active"}[subcmd]
-        updated = bot.control_plane.set_project_status(rest, target_status)
+        if hasattr(bot, "core"):
+            updated = bot.core.set_project_status(rest, target_status, source="telegram")
+            disabled_cnt = 0
+        else:
+            updated = bot.control_plane.set_project_status(rest, target_status)
+            disabled_cnt = (
+                bot.scheduler.set_project_tasks_enabled(rest, enabled=False)
+                if (updated is not None and target_status == "stopped" and hasattr(bot, "scheduler"))
+                else 0
+            )
         if updated is None:
             await bot._safe_send_message(
                 chat_id=chat_id,
@@ -1809,10 +1818,8 @@ async def handle_cmd_board(
             )
             return
         extra = ""
-        if target_status == "stopped" and hasattr(bot, "scheduler"):
-            disabled_cnt = bot.scheduler.set_project_tasks_enabled(rest, enabled=False)
-            if disabled_cnt:
-                extra = f"\n• Disabled {disabled_cnt} scheduled task(s)."
+        if target_status == "stopped" and disabled_cnt:
+            extra = f"\n• Disabled {disabled_cnt} scheduled task(s)."
         icon = {"active": "🟢", "paused": "⏸️", "stopped": "🛑"}[target_status]
         await bot._safe_send_message(
             chat_id=chat_id,
@@ -1829,7 +1836,11 @@ async def handle_cmd_board(
             )
             return
         pname, role_txt = role_parts[0].strip(), role_parts[1].strip()
-        updated = bot.control_plane.set_project_role(pname, role_txt)
+        updated = (
+            bot.core.set_project_role(pname, role_txt, source="telegram")
+            if hasattr(bot, "core")
+            else bot.control_plane.set_project_role(pname, role_txt)
+        )
         if updated is None:
             await bot._safe_send_message(
                 chat_id=chat_id,
@@ -1870,8 +1881,14 @@ async def handle_cmd_board(
             if not ppath.is_dir():
                 installed_lines.append(f"• ⚠️ <code>{escape_html(p['name'])}</code>: directory missing ({escape_html(p['path'])})")
                 continue
-            rule_path = install_project_bus_rule(p["name"], ppath, fallback_cli_path=fallback_cli)
-            bot.control_plane.mark_rule_installed(p["name"], True)
+            if hasattr(bot, "core"):
+                rule_path, err = bot.core.init_project_rule(p["name"], fallback_cli_path=fallback_cli, source="telegram")
+                if rule_path is None:
+                    installed_lines.append(f"• ⚠️ <code>{escape_html(p['name'])}</code>: {escape_html(err)}")
+                    continue
+            else:
+                rule_path = install_project_bus_rule(p["name"], ppath, fallback_cli_path=fallback_cli)
+                bot.control_plane.mark_rule_installed(p["name"], True)
             installed_lines.append(f"• ✅ <code>{escape_html(p['name'])}</code> → <code>{escape_html(str(rule_path))}</code>")
 
         await bot._safe_send_message(

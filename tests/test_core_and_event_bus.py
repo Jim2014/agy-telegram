@@ -1,0 +1,170 @@
+"""Unit and integration tests for ControlPlaneDB.messages, EventBus, GatewayCore, and multi-channel sync."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import aiohttp
+import pytest
+
+from gateway.agy_bridge import AgyBridge, AgyEvent
+from gateway.bot import AgyTelegramBot
+from gateway.config import Config
+from gateway.control_plane import ControlPlaneDB
+from gateway.event_bus import EventBus
+
+
+def test_sqlite_messages_crud_and_legacy_migration(tmp_path: Path) -> None:
+    db = ControlPlaneDB(tmp_path / "cp.db")
+    legacy_file = tmp_path / "web_chat_history.json"
+    legacy_file.write_text(
+        json.dumps({
+            "demoapp": [
+                {"role": "user", "text": "Legacy prompt", "source": "web", "timestamp": 1700000001.0},
+                {"role": "assistant", "text": "Legacy answer", "source": "telegram", "timestamp": 1700000005.0},
+            ]
+        }),
+        encoding="utf-8",
+    )
+
+    imported = db.migrate_legacy_chat_history(legacy_file)
+    assert imported == 2
+    assert not legacy_file.exists()
+    assert (tmp_path / "web_chat_history.json.migrated").is_file()
+
+    msgs = db.list_messages("demoapp")
+    assert [m["content"] for m in msgs] == ["Legacy prompt", "Legacy answer"]
+    assert msgs[0]["source"] == "web"
+    assert msgs[1]["source"] == "telegram"
+
+    m3 = db.record_message(
+        project="demoapp",
+        role="user",
+        content="New shared prompt",
+        source="telegram",
+        chat_id=100,
+        turn_id="t1",
+    )
+    assert m3["text"] == "New shared prompt"
+    all_msgs = db.list_messages("demoapp", limit=10)
+    assert len(all_msgs) == 3
+    older = db.list_messages("demoapp", limit=2, before_id=m3["id"])
+    assert len(older) == 2
+    assert older[-1]["content"] == "Legacy answer"
+
+
+@pytest.mark.asyncio
+async def test_event_bus_backpressure_and_close() -> None:
+    bus = EventBus(max_queue_size=2)
+    async with bus.subscribe() as q:
+        bus.publish("turn.delta", project="p1", payload={"text": "1"})
+        bus.publish("turn.delta", project="p1", payload={"text": "2"})
+        # 3rd publish evicts oldest ("1") without blocking
+        bus.publish("turn.delta", project="p1", payload={"text": "3"})
+
+        ev1 = q.get_nowait()
+        ev2 = q.get_nowait()
+        assert [ev1["payload"]["text"], ev2["payload"]["text"]] == ["2", "3"]
+
+        bus.close_all_subscribers()
+        assert q.get_nowait() is None
+
+
+def _make_bot(tmp_path: Path, sync_mode: str = "summary") -> AgyTelegramBot:
+    cfg = Config(
+        bot_token="123456789:ABCdefGHIjklMNOpqrsTUVwxyz",
+        allowed_chat_ids={100},
+        agy_working_dir=str(tmp_path),
+        stream_throttle_seconds=0.01,
+        sessions_file=str(tmp_path / "sessions.json"),
+        pairing_file=str(tmp_path / "pairing.json"),
+        traces_file=str(tmp_path / "traces.jsonl"),
+        schedules_file=str(tmp_path / "schedules.json"),
+        control_plane_db=str(tmp_path / "control_plane.db"),
+        bus_socket_path=str(tmp_path / "bus.sock"),
+        log_file=str(tmp_path / "gateway.log"),
+        error_log_file=str(tmp_path / "errors.log"),
+        lan_media_store_file=str(tmp_path / "lan_media.json"),
+        web_ui_enabled=True,
+        web_ui_bind="127.0.0.1",
+        web_ui_port=0,
+        web_ui_token="sync-token",
+        web_ui_token_file=str(tmp_path / "web_ui_token.txt"),
+        telegram_sync_web_turns=sync_mode,
+    )
+    bot = AgyTelegramBot(cfg)
+    bot.client.send_message = AsyncMock(return_value={"message_id": 501})
+    bot.client.edit_message_text = AsyncMock(return_value={"message_id": 501})
+    bot.client.send_document = AsyncMock(return_value={"message_id": 502})
+    bot.client.answer_callback_query = AsyncMock(return_value=True)
+    bot.client.pin_chat_message = AsyncMock(return_value=True)
+    return bot
+
+
+@pytest.mark.asyncio
+async def test_core_turn_sync_and_global_events_sse(tmp_path: Path, monkeypatch) -> None:
+    bot = _make_bot(tmp_path, sync_mode="summary")
+    proj_dir = tmp_path / "demoapp"
+    proj_dir.mkdir()
+    bot.session_manager.create_project(100, "demoapp", str(proj_dir))
+    bot.control_plane.register_project("demoapp", str(proj_dir), chat_id=100)
+
+    async def mock_stream(self, prompt, **kwargs):
+        yield AgyEvent(type="init", conversation_id="conv-sync-1")
+        yield AgyEvent(type="text_delta", text_delta="Sync answer from core")
+        yield AgyEvent(type="result", response="Sync answer from core", duration_seconds=0.8, usage={"total_tokens": 15})
+
+    monkeypatch.setattr(AgyBridge, "run_streaming", mock_stream)
+
+    port = await bot.web_ui.start()
+    try:
+        # 1. Verify /api/events global SSE pushes project.updated live
+        base_url = f"http://127.0.0.1:{port}"
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            await client.post(f"{base_url}/api/auth", json={"token": "sync-token"})
+            async with client.get(f"{base_url}/api/events") as sse_resp:
+                assert sse_resp.status == 200
+                first_chunk = await sse_resp.content.readline()
+                assert b"connected" in first_chunk
+
+                bot.core.set_project_status("demoapp", "paused", source="telegram")
+                # Read until project.updated event arrives
+                found_update = False
+                for _ in range(10):
+                    line = (await asyncio.wait_for(sse_resp.content.readline(), timeout=2.0)).decode("utf-8")
+                    if "project.updated" in line:
+                        found_update = True
+                        break
+                assert found_update is True
+
+        # 2. Running a Web turn syncs summary + Web link to Telegram (TELEGRAM_SYNC_WEB_TURNS=summary)
+        bot.client.send_message.reset_mock()
+        events = [ev async for ev in bot.core.run_streaming_turn(100, "demoapp", "Check core sync", source="web")]
+        assert events[0]["type"] == "start"
+        assert events[-1]["type"] == "done"
+
+        # Wait briefly for EventBus listener task to dispatch Telegram sync message
+        await asyncio.sleep(0.05)
+        bot.client.send_message.assert_called()
+        tg_text = bot.client.send_message.call_args[1]["text"]
+        assert "[Web Turn · demoapp]" in tg_text
+        assert "Sync answer from core" in tg_text
+        assert "#/chat/demoapp" in tg_text
+
+        # 3. Verify TELEGRAM_SYNC_WEB_TURNS=off suppresses Telegram sync
+        bot.config.telegram_sync_web_turns = "off"
+        bot.client.send_message.reset_mock()
+        _ = [ev async for ev in bot.core.run_streaming_turn(100, "demoapp", "Quiet web turn", source="web")]
+        await asyncio.sleep(0.05)
+        bot.client.send_message.assert_not_called()
+
+        # 4. Canonical SQLite messages table holds all turns
+        msgs = bot.control_plane.list_messages("demoapp")
+        assert len(msgs) == 4
+        assert msgs[0]["content"] == "Check core sync"
+        assert msgs[1]["content"] == "Sync answer from core"
+    finally:
+        await bot.web_ui.stop()

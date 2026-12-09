@@ -1,6 +1,6 @@
 # Multi-Channel Core & Adapter Decoupling Architecture
 
-**Status:** Approved Architecture Blueprint  
+**Status:** Phase A & B Implemented (`GatewayCore`, `EventBus`, SQLite `messages`); Phase C Planned  
 **Date:** 2026-12-08  
 **Scope:** `agy-telegram` Core Runtime, Shared Business Layer, Telegram Adapter, Parallel Web UI Adapter, and Future Clients  
 

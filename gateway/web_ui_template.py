@@ -1017,13 +1017,45 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         toast("Unlocked");
         await refreshState();
         applyHashRoute();
+        connectEventStream();
       }} catch (err) {{
         errEl.textContent = err.message;
         errEl.style.display = "block";
       }}
     }});
 
-    refreshState().then(applyHashRoute);
+    let eventSource = null;
+    function connectEventStream() {{
+      if (eventSource || typeof EventSource === "undefined") return;
+      try {{
+        eventSource = new EventSource("/api/events", {{ withCredentials: true }});
+        eventSource.onmessage = (msg) => {{
+          try {{
+            const ev = JSON.parse(msg.data);
+            if (!ev || ev.type === "connected") return;
+            if (ev.type === "project.updated" || ev.type === "schedule.updated" || ev.type === "notification") {{
+              refreshState();
+            }} else if ((ev.type === "message.user" || ev.type === "turn.done" || ev.type === "turn.error") && ev.source !== "web") {{
+              if (state.activeTab === "chat" && !state.isStreaming && (!ev.project || ev.project === state.activeProject)) {{
+                loadChatHistory();
+              }}
+              refreshState();
+            }}
+          }} catch (e) {{}}
+        }};
+        eventSource.onerror = () => {{
+          if (eventSource) {{
+            eventSource.close();
+            eventSource = null;
+          }}
+        }};
+      }} catch (e) {{}}
+    }}
+
+    refreshState().then(() => {{
+      applyHashRoute();
+      if (state.data) connectEventStream();
+    }});
   </script>
 </body>
 </html>

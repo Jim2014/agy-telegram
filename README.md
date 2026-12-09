@@ -140,7 +140,7 @@ sequenceDiagram
 - **Voice Interaction (Offline STT + Bilingual TTS)**: Transcribes Telegram voice messages offline via `faster-whisper` and generates spoken audio summaries (`[AGY_VOICE]`) with on-demand playback buttons or auto-send (`/voice`).
 - **One-Tap Setup & Hardened Access Control**: Interactive `./setup.sh` wizard with live token verification and automatic Chat ID detection, **deny-by-default** authorization with **DM pairing** (`gateway.pairing`), bot-token log redaction, crash watchdog (`watchdog.sh`), and macOS LaunchAgent autostart.
 - **Cross-Project Multi-Agent Mesh (`AGY_IPC`)**: Dispatches tasks across registered project directories with cycle detection, `max_hops` limits (`IPC_MAX_HOPS`), UUID `trace_id` propagation, pinned expandable progress cards, and structured audit/span logs (`runtime/ipc.log`, `runtime/traces.jsonl`).
-- **Automated Test Suite**: **227 tests** covering unit logic, SQLite Control Plane & rule injection, Unix socket bus & pure-stdlib `agy-bus` CLI, HTML Control Board & zero-token digest, Parallel Web UI (cookie/Bearer auth, REST board/schedules, SSE shared chat, report serving & Telegram deep links), scheduler cron/heartbeats, Telegram API resilience & 429 backoff, 16 MiB stream buffering & HTML masking, persistent same-LAN media streaming & new-window video playback cards, rotating logs, protocol extraction, onboarding setup, DM pairing, deferred restarts, CLI script safety, and live `agy` CLI smoke testing (see [ROADMAP.md](ROADMAP.md)).
+- **Automated Test Suite**: **230 tests** covering unit logic, shared `GatewayCore` & `EventBus` multi-channel sync, SQLite Control Plane (`messages`, `projects`, `runs`, `events`) & rule injection, Unix socket bus & pure-stdlib `agy-bus` CLI, HTML Control Board & zero-token digest, Parallel Web UI (cookie/Bearer auth, REST board/schedules, SSE shared chat & `/api/events`, report serving & Telegram deep links), scheduler cron/heartbeats, Telegram API resilience & 429 backoff, 16 MiB stream buffering & HTML masking, persistent same-LAN media streaming & new-window video playback cards, rotating logs, protocol extraction, onboarding setup, DM pairing, deferred restarts, CLI script safety, and live `agy` CLI smoke testing (see [ROADMAP.md](ROADMAP.md)).
 
 ---
 
@@ -514,7 +514,9 @@ Each Python module is single-purpose and supports standalone CLI verification:
 - `gateway/agy_bridge.py` (`python -m gateway.agy_bridge "<prompt>"`): Asynchronous `agy` subprocess manager, `stream-json` bidirectional streaming, keep-alive process pooling, follow-up prompt deduplication, and steering injection.
 - `gateway/ipc_router.py` (`python -m gateway.ipc_router`): Cross-project `[AGY_IPC]` message parsing, cycle/max-hop guardrails, multi-hop forwarding, and auto-rotated `runtime/ipc.log` + `runtime/traces.jsonl` span logging.
 - `gateway/scheduler.py` (`python -m gateway.scheduler --self-test`): Proactive interval/5-field cron & `HEARTBEAT_OK` task scheduler with overlap guards and `0600` persistence (`runtime/schedules.json`).
-- `gateway/control_plane.py` (`python -m gateway.control_plane --help`): SQLite Control Plane (`runtime/control_plane.db`, `0600`) tracking project lifecycle (`active`/`paused`/`stopped`), `isolated`/`mesh` modes, live heartbeats, scheduled runs, event logs, and `.agents/rules/agy-bus.md` rule installation.
+- `gateway/control_plane.py` (`python -m gateway.control_plane --help`): SQLite Control Plane (`runtime/control_plane.db`, `0600`) tracking project lifecycle (`active`/`paused`/`stopped`), `isolated`/`mesh` modes, live heartbeats, scheduled runs, event logs, canonical shared `messages`, and `.agents/rules/agy-bus.md` rule installation.
+- `gateway/event_bus.py` (`python -m gateway.event_bus`): In-process async pub/sub `EventBus` broadcasting lossless real-time turn, notification, project, and schedule events with bounded subscriber backpressure.
+- `gateway/core.py`: Shared `GatewayCore` business layer consolidating `TurnRunner`, locking, bridge lifecycle, steering/stopping, protocol extraction, canonical message storage, and project/schedule controls across Telegram and Web UI.
 - `gateway/bus_server.py`: Async `0600` Unix domain socket RPC server (`runtime/bus.sock`) enforcing project isolation, rate limits, and self-scheduling guardrails.
 - `gateway/bus_cli.py` & `./agy-bus`: Pure-stdlib CLI (`ping`, `whoami`, `status`, `heartbeat`, `notify`, `schedule`) symlinked to `~/.local/bin/agy-bus`.
 - `gateway/board_renderer.py`: Mobile-first standalone HTML Control Board generator (with 1-tap copy commands) and zero-token System Digest formatter.
@@ -542,7 +544,7 @@ conda run -n agy-telegram pytest -v
 ./venv/bin/pytest -v
 ```
 
-Test coverage (**227 tests** across 22 test modules):
+Test coverage (**230 tests** across 23 test modules):
 - `tests/test_config.py`: Configuration loading, token validation, deny-by-default chat whitelist, default runtime paths, busy/scheduler/LAN media config, and system prompt overrides.
 - `tests/test_pairing.py`: DM pairing code lifecycle, expiration, atomic `0600` persistence, revocation, and CLI commands.
 - `tests/test_setup_helper.py`: Telegram `getMe` verification, `getUpdates` Chat ID auto-detection, `.env` rendering/permissions (`0600`), and interactive onboarding flow.
@@ -561,6 +563,7 @@ Test coverage (**227 tests** across 22 test modules):
 - `tests/test_bus_server_and_cli.py`: Local `0600` Unix socket RPC roundtrips, pure-stdlib `agy-bus` CLI execution, rate limits, cross-project schedule isolation, and minimum-interval guardrails.
 - `tests/test_board_and_digest.py`: XSS-safe HTML Control Board generation, `/new --init`, `/board pause|stop|role`, and zero-token `/digest` scheduling/execution.
 - `tests/test_web_ui.py`: Parallel Web UI cookie/token auth, REST project & schedule controls, shared SSE chat streaming, safe `/reports/` serving, and Telegram deep-link generation.
+- `tests/test_core_and_event_bus.py`: Canonical SQLite `messages` CRUD & legacy migration, `EventBus` backpressure/shutdown, shared `GatewayCore` turn streaming, global `/api/events` SSE sync, and `TELEGRAM_SYNC_WEB_TURNS` policies.
 - `tests/test_transcriber.py`: `faster-whisper` singleton caching and async audio transcription.
 - `tests/test_voice_tts.py`: Bilingual TTS synthesis and OGG Opus output.
 - `tests/test_restart_script.py`: `restart.sh` `--help`, `--status` alias, and unknown-flag rejection checks.

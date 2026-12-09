@@ -1,0 +1,681 @@
+"""gateway/core.py — Shared Business Logic Core for Multi-Channel Gateway Operations.
+
+Provides a single source of truth for:
+- Turn execution, concurrency locking, steering/stopping, and protocol extraction
+- Canonical message persistence in SQLite (ControlPlaneDB) and lossless EventBus broadcast
+- Project lifecycle, rule installation, and schedule CRUD shared by Telegram & Web UI
+"""
+
+from __future__ import annotations
+
+import asyncio
+import html as std_html
+import logging
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
+
+from gateway.agy_bridge import AgyBridge
+from gateway.config import COMPACT_TURN_REMINDER
+from gateway.control_plane import ControlPlaneDB, install_project_bus_rule
+from gateway.event_bus import EventBus
+from gateway.ipc_router import extract_ipc_calls, generate_span_id, generate_trace_id, log_trace_span
+from gateway.message_formatter import (
+    extract_agy_action_blocks,
+    extract_agy_file_blocks,
+    extract_agy_voice_block,
+    format_tool_summary,
+)
+from gateway.scheduler import ScheduledTask, TaskScheduler
+from gateway.session_manager import SessionManager
+
+logger = logging.getLogger(__name__)
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def html_to_plain(text: str) -> str:
+    """Strip HTML tags and unescape entities for plain-text SSE tool summaries."""
+    return std_html.unescape(_HTML_TAG_RE.sub("", text or "")).strip()
+
+
+def extract_turn_protocols(
+    raw_text: str,
+    default_source: str = "",
+    trace_id: str = "",
+) -> Dict[str, Any]:
+    """Extract [AGY_VOICE], [AGY_ACTIONS], [AGY_FILE], and [AGY_IPC] blocks from raw output."""
+    cleaned, voice_block = extract_agy_voice_block(raw_text or "")
+    cleaned, action_items = extract_agy_action_blocks(cleaned)
+    cleaned, file_blocks = extract_agy_file_blocks(cleaned)
+    cleaned, ipc_calls = extract_ipc_calls(
+        cleaned,
+        default_source=default_source,
+        default_trace_id=trace_id,
+        default_visited=(default_source,) if default_source else (),
+    )
+    return {
+        "clean_text": cleaned.strip(),
+        "voice_block": voice_block,
+        "action_items": action_items,
+        "file_blocks": file_blocks,
+        "ipc_calls": ipc_calls,
+    }
+
+
+class GatewayCore:
+    """Shared application service backing Telegram, Web UI, and future adapters."""
+
+    def __init__(
+        self,
+        config: Any,
+        session_manager: SessionManager,
+        control_plane: ControlPlaneDB,
+        scheduler: TaskScheduler,
+        event_bus: EventBus,
+        active_bridges: Optional[Dict[int, AgyBridge]] = None,
+        chat_locks: Optional[Dict[int, asyncio.Lock]] = None,
+        runtime_dir: Optional[Path] = None,
+        turn_lock_file: Optional[Path] = None,
+        default_chat_id_provider: Optional[Callable[[], Optional[int]]] = None,
+    ) -> None:
+        self.config = config
+        self.session_manager = session_manager
+        self.control_plane = control_plane
+        self.scheduler = scheduler
+        self.event_bus = event_bus
+        self.active_bridges: Dict[int, AgyBridge] = active_bridges if active_bridges is not None else {}
+        self._chat_locks: Dict[int, asyncio.Lock] = chat_locks if chat_locks is not None else {}
+        self._runtime_dir = runtime_dir or Path("runtime")
+        self._turn_lock_file = turn_lock_file or (self._runtime_dir / "turn_active.lock")
+        self.default_chat_id_provider = default_chat_id_provider
+        self.active_prompt_count: int = 0
+
+    def get_chat_lock(self, chat_id: int) -> asyncio.Lock:
+        """Return per-chat asyncio lock serializing busy checks and turn admission."""
+        lock = self._chat_locks.get(chat_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._chat_locks[chat_id] = lock
+        return lock
+
+    def resolve_default_chat_id(self) -> int:
+        if callable(self.default_chat_id_provider):
+            cid = self.default_chat_id_provider()
+            if cid:
+                return int(cid)
+        allowed = getattr(self.config, "allowed_chat_ids", set())
+        if allowed:
+            return int(sorted(allowed)[0])
+        return 0
+
+    def get_or_create_bridge(
+        self,
+        chat_id: int,
+        working_dir: Optional[str],
+        followup_prompt: Optional[str],
+    ) -> AgyBridge:
+        """Return existing warm AgyBridge for chat_id or construct a new one."""
+        bridge = self.active_bridges.get(chat_id)
+        if bridge is None:
+            bridge = AgyBridge(
+                agy_bin=self.config.get_resolved_agy_bin(),
+                default_working_dir=working_dir,
+                timeout_seconds=self.config.agy_timeout_seconds,
+                system_prompt=self.config.system_prompt,
+                keep_alive=True,
+                followup_system_prompt=followup_prompt,
+            )
+            self.active_bridges[chat_id] = bridge
+        else:
+            bridge.followup_system_prompt = followup_prompt
+        return bridge
+
+    def write_turn_lock(self) -> None:
+        try:
+            self._runtime_dir.mkdir(parents=True, exist_ok=True)
+            self._turn_lock_file.write_text(str(os.getpid()), encoding="utf-8")
+        except Exception:
+            pass
+
+    def clear_turn_lock_if_idle(self, active_count: Optional[int] = None) -> None:
+        cnt = self.active_prompt_count if active_count is None else active_count
+        if cnt <= 0:
+            try:
+                self._turn_lock_file.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    def record_user_message(
+        self,
+        project: str,
+        text: str,
+        source: str = "web",
+        chat_id: int = 0,
+        conversation_id: str = "",
+        turn_id: str = "",
+    ) -> Dict[str, Any]:
+        """Persist user prompt to SQLite messages and broadcast message.user event."""
+        msg = self.control_plane.record_message(
+            project=project,
+            role="user",
+            content=text,
+            source=source,
+            chat_id=chat_id,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+        )
+        self.event_bus.publish(
+            event_type="message.user",
+            project=project,
+            chat_id=chat_id,
+            turn_id=turn_id,
+            source=source,
+            payload={
+                "message_id": msg["id"],
+                "text": msg["content"],
+                "timestamp": msg["created_at"],
+            },
+        )
+        return msg
+
+    def record_assistant_message(
+        self,
+        project: str,
+        content: str,
+        source: str = "web",
+        chat_id: int = 0,
+        conversation_id: str = "",
+        turn_id: str = "",
+        raw_content: str = "",
+        reports: Optional[List[Dict[str, Any]]] = None,
+        actions: Optional[List[Dict[str, Any]]] = None,
+        voice: Optional[Dict[str, Any]] = None,
+        tools: Optional[List[str]] = None,
+        duration_ms: float = 0.0,
+        tokens: int = 0,
+        status: str = "completed",
+        user_prompt: str = "",
+    ) -> Dict[str, Any]:
+        """Persist assistant response to SQLite messages and broadcast turn.done event."""
+        msg = self.control_plane.record_message(
+            project=project,
+            role="assistant",
+            content=content,
+            source=source,
+            chat_id=chat_id,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            raw_content=raw_content,
+            reports=reports,
+            actions=actions,
+            voice=voice,
+            tools=tools,
+            duration_ms=duration_ms,
+            tokens=tokens,
+            status=status,
+        )
+        self.event_bus.publish(
+            event_type="turn.done",
+            project=project,
+            chat_id=chat_id,
+            turn_id=turn_id,
+            source=source,
+            payload={
+                "message_id": msg["id"],
+                "text": msg["content"],
+                "user_prompt": user_prompt,
+                "reports": reports or [],
+                "actions": actions or [],
+                "voice": voice or {},
+                "duration_seconds": round(float(duration_ms or 0.0) / 1000.0, 2),
+                "tokens": int(tokens or 0),
+                "conversation_id": conversation_id,
+            },
+        )
+        return msg
+
+    async def steer_turn(self, chat_id: int, instruction: str, source: str = "web") -> bool:
+        """Inject mid-flight steering guidance into the running bridge for chat_id."""
+        clean_inst = (instruction or "").strip()
+        if not clean_inst:
+            return False
+        bridge = self.active_bridges.get(chat_id)
+        if not bridge or not bridge.is_running():
+            return False
+        ok = await bridge.steer(clean_inst)
+        if ok:
+            session = self.session_manager.get_session(chat_id)
+            proj = session.active_project or "default"
+            self.control_plane.record_message(
+                project=proj,
+                role="user",
+                content=f"[Steer] {clean_inst}",
+                source=source,
+                chat_id=chat_id,
+                conversation_id=session.conversation_id or "",
+            )
+            self.event_bus.publish(
+                event_type="turn.steer",
+                project=proj,
+                chat_id=chat_id,
+                source=source,
+                payload={"instruction": clean_inst},
+            )
+        return bool(ok)
+
+    async def stop_turn(self, chat_id: int, source: str = "web") -> bool:
+        """Stop the active running bridge for chat_id and clear busy state."""
+        bridge = self.active_bridges.get(chat_id)
+        if bridge:
+            await bridge.stop()
+        session = self.session_manager.get_session(chat_id)
+        proj = session.active_project or "default"
+        self.session_manager.set_busy(chat_id, False)
+        self.event_bus.publish(
+            event_type="turn.cancelled",
+            project=proj,
+            chat_id=chat_id,
+            source=source,
+            payload={"reason": f"Stopped from {source}"},
+        )
+        return True
+
+    def set_project_status(
+        self,
+        name: str,
+        status: str,
+        source: str = "system",
+    ) -> Optional[Dict[str, Any]]:
+        """Update project lifecycle status, disable schedules on stop, and broadcast update."""
+        updated = self.control_plane.set_project_status(name, status)
+        if updated is None:
+            return None
+        if str(status).strip().lower() == "stopped":
+            self.scheduler.set_project_tasks_enabled(name, enabled=False)
+        self.event_bus.publish(
+            event_type="project.updated",
+            project=updated["name"],
+            chat_id=int(updated.get("chat_id") or 0),
+            source=source,
+            payload={"status": updated["status"]},
+        )
+        return updated
+
+    def set_project_role(
+        self,
+        name: str,
+        role: str,
+        source: str = "system",
+    ) -> Optional[Dict[str, Any]]:
+        """Update project role description and broadcast project.updated."""
+        updated = self.control_plane.set_project_role(name, role)
+        if updated is None:
+            return None
+        self.event_bus.publish(
+            event_type="project.updated",
+            project=updated["name"],
+            chat_id=int(updated.get("chat_id") or 0),
+            source=source,
+            payload={"role": updated["role"]},
+        )
+        return updated
+
+    def init_project_rule(
+        self,
+        name: str,
+        fallback_cli_path: Optional[str] = None,
+        source: str = "system",
+    ) -> Tuple[Optional[Path], str]:
+        """Install .agents/rules/agy-bus.md into a project workspace and broadcast update."""
+        proj = self.control_plane.get_project(name)
+        if proj is None:
+            return None, f"Project '{name}' not found in Control Plane."
+        ppath = Path(proj["path"])
+        if not ppath.is_dir():
+            return None, f"Directory missing: {ppath}"
+        cli_fallback = fallback_cli_path or str((Path(__file__).resolve().parent.parent / "agy-bus").resolve())
+        rule_path = install_project_bus_rule(proj["name"], ppath, fallback_cli_path=cli_fallback)
+        self.control_plane.mark_rule_installed(proj["name"], True)
+        self.event_bus.publish(
+            event_type="project.updated",
+            project=proj["name"],
+            chat_id=int(proj.get("chat_id") or 0),
+            source=source,
+            payload={"rule_installed": True, "rule_path": str(rule_path)},
+        )
+        return rule_path, ""
+
+    def open_project(
+        self,
+        chat_id: int,
+        name: str,
+        source: str = "system",
+    ) -> Tuple[bool, str]:
+        """Switch active project for chat_id cleanly."""
+        if self.session_manager.is_busy(chat_id):
+            return False, "A turn is currently running"
+        session = self.session_manager.get_session(chat_id)
+        if name not in session.projects:
+            proj = self.control_plane.get_project(name)
+            if proj is None:
+                return False, f"Project '{name}' not found"
+            self.session_manager.create_project(chat_id, name, proj["path"])
+        else:
+            self.session_manager.open_project(chat_id, name)
+        self.event_bus.publish(
+            event_type="project.updated",
+            project=name,
+            chat_id=chat_id,
+            source=source,
+            payload={"active_project": name},
+        )
+        return True, ""
+
+    def add_schedule(
+        self,
+        chat_id: int,
+        project: str,
+        schedule: str,
+        prompt: str,
+        kind: str = "cron",
+        source: str = "system",
+    ) -> ScheduledTask:
+        """Create a scheduled task and broadcast schedule.updated."""
+        task = self.scheduler.add_task(
+            chat_id=chat_id,
+            project=project,
+            schedule=schedule,
+            prompt=prompt,
+            kind=kind,
+        )
+        self.event_bus.publish(
+            event_type="schedule.updated",
+            project=task.project,
+            chat_id=chat_id,
+            source=source,
+            payload={"action": "add", "task": task.to_dict()},
+        )
+        return task
+
+    def toggle_schedule(
+        self,
+        task_id: str,
+        chat_id: Optional[int] = None,
+        source: str = "system",
+    ) -> Optional[ScheduledTask]:
+        """Toggle enabled state of a scheduled task and broadcast schedule.updated."""
+        task = self.scheduler.get_task(task_id, chat_id=chat_id)
+        if task is None:
+            return None
+        updated = self.scheduler.set_enabled(task_id, enabled=not task.enabled, chat_id=chat_id)
+        if updated:
+            self.event_bus.publish(
+                event_type="schedule.updated",
+                project=updated.project,
+                chat_id=updated.chat_id,
+                source=source,
+                payload={"action": "toggle", "task": updated.to_dict()},
+            )
+        return updated
+
+    def delete_schedule(
+        self,
+        task_id: str,
+        chat_id: Optional[int] = None,
+        source: str = "system",
+    ) -> bool:
+        """Delete a scheduled task and broadcast schedule.updated."""
+        task = self.scheduler.get_task(task_id, chat_id=chat_id)
+        if task is None:
+            return False
+        removed = self.scheduler.remove_task(task_id, chat_id=chat_id)
+        if removed:
+            self.event_bus.publish(
+                event_type="schedule.updated",
+                project=task.project,
+                chat_id=task.chat_id,
+                source=source,
+                payload={"action": "delete", "task_id": task_id},
+            )
+        return True
+
+    async def run_streaming_turn(
+        self,
+        chat_id: int,
+        project: str,
+        prompt: str,
+        source: str = "web",
+    ) -> AsyncIterator[Dict[str, Any]]:
+        """Execute a shared streaming turn, persisting messages and broadcasting to EventBus."""
+        async with self.get_chat_lock(chat_id):
+            session = self.session_manager.get_session(chat_id)
+            if session.is_busy:
+                raise RuntimeError("Session is currently busy. Use Steer or Stop first.")
+
+            target_proj = (project or "").strip() or session.active_project or "default"
+            if target_proj not in session.projects:
+                cp_proj = self.control_plane.get_project(target_proj)
+                target_path = (cp_proj or {}).get("path") or self.config.agy_working_dir or os.getcwd()
+                self.session_manager.create_project(chat_id, target_proj, target_path)
+            elif session.active_project != target_proj:
+                self.session_manager.open_project(chat_id, target_proj)
+
+            session = self.session_manager.get_session(chat_id)
+            self.session_manager.set_busy(chat_id, True)
+            self.active_prompt_count += 1
+            self.write_turn_lock()
+
+        turn_trace_id = generate_trace_id()
+        turn_span_id = generate_span_id()
+        start_ts = time.time()
+        effective_model = session.model or self.config.default_model or None
+        effective_effort = session.effort or self.config.default_effort or None
+        effective_perm = session.get_permission_preset(
+            project_name=target_proj,
+            default=getattr(self.config, "default_permission_preset", "auto"),
+        )
+        effective_dir = session.active_path() or self.config.agy_working_dir or None
+        followup_prompt = (
+            COMPACT_TURN_REMINDER
+            if (self.config.system_prompt and self.config.system_prompt.strip())
+            else None
+        )
+
+        self.record_user_message(
+            project=target_proj,
+            text=prompt,
+            source=source,
+            chat_id=chat_id,
+            conversation_id=session.conversation_id or "",
+            turn_id=turn_trace_id,
+        )
+        self.event_bus.publish(
+            event_type="turn.start",
+            project=target_proj,
+            chat_id=chat_id,
+            turn_id=turn_trace_id,
+            source=source,
+            payload={"model": effective_model or "default", "effort": effective_effort or ""},
+        )
+        yield {"type": "start", "project": target_proj, "model": effective_model or "default"}
+
+        bridge = self.get_or_create_bridge(chat_id, effective_dir, followup_prompt)
+        final_text = ""
+        dur_sec = 0.0
+        usage_stats: Dict[str, Any] = {}
+        tools_used: List[str] = []
+        turn_status = "SUCCESS"
+        turn_error = ""
+        conv_id = session.conversation_id or ""
+
+        try:
+            async for event in bridge.run_streaming(
+                prompt=prompt,
+                conversation_id=session.conversation_id,
+                working_dir=effective_dir,
+                model=effective_model,
+                effort=effective_effort,
+                permission_preset=effective_perm,
+            ):
+                if event.type == "init":
+                    if event.conversation_id:
+                        conv_id = event.conversation_id
+                        self.session_manager.set_conversation_id(chat_id, conv_id)
+                    self.event_bus.publish(
+                        event_type="turn.init",
+                        project=target_proj,
+                        chat_id=chat_id,
+                        turn_id=turn_trace_id,
+                        source=source,
+                        payload={"conversation_id": event.conversation_id},
+                    )
+                    yield {"type": "init", "conversation_id": event.conversation_id}
+
+                elif event.type == "tool":
+                    raw_summary = format_tool_summary(
+                        event.tool_name or "tool",
+                        event.tool_state or "ACTIVE",
+                        event.tool_info or {},
+                        duration_seconds=event.duration_seconds,
+                    )
+                    plain_sum = html_to_plain(raw_summary)
+                    if plain_sum and event.tool_state in ("DONE", "ERROR"):
+                        tools_used.append(plain_sum)
+                    tool_payload = {
+                        "step_index": event.step_index,
+                        "tool_name": event.tool_name,
+                        "state": event.tool_state,
+                        "duration_seconds": event.duration_seconds,
+                        "summary": plain_sum,
+                    }
+                    self.event_bus.publish(
+                        event_type="turn.tool",
+                        project=target_proj,
+                        chat_id=chat_id,
+                        turn_id=turn_trace_id,
+                        source=source,
+                        payload=tool_payload,
+                    )
+                    yield {"type": "tool", **tool_payload}
+
+                elif event.type in ("checkpoint", "step_update"):
+                    yield {"type": "status", "text": "Thinking..."}
+
+                elif event.type == "text_delta":
+                    final_text += event.text_delta
+                    self.event_bus.publish(
+                        event_type="turn.delta",
+                        project=target_proj,
+                        chat_id=chat_id,
+                        turn_id=turn_trace_id,
+                        source=source,
+                        payload={"text": event.text_delta},
+                    )
+                    yield {"type": "text_delta", "text": event.text_delta}
+
+                elif event.type == "result":
+                    if event.response:
+                        final_text = event.response
+                    if event.conversation_id:
+                        conv_id = event.conversation_id
+                        self.session_manager.set_conversation_id(chat_id, conv_id)
+                    dur_sec = float(event.duration_seconds or 0.0)
+                    usage_stats = event.usage or {}
+                    if event.status == "ERROR":
+                        turn_status = "ERROR"
+                        turn_error = event.response or "Execution failed"
+                        self.event_bus.publish(
+                            event_type="turn.error",
+                            project=target_proj,
+                            chat_id=chat_id,
+                            turn_id=turn_trace_id,
+                            source=source,
+                            payload={"error": turn_error},
+                        )
+                        yield {"type": "error", "error": turn_error}
+                    break
+
+                elif event.type == "error":
+                    turn_status = "ERROR"
+                    turn_error = event.response or "Bridge error"
+                    self.event_bus.publish(
+                        event_type="turn.error",
+                        project=target_proj,
+                        chat_id=chat_id,
+                        turn_id=turn_trace_id,
+                        source=source,
+                        payload={"error": turn_error},
+                    )
+                    yield {"type": "error", "error": turn_error}
+                    break
+
+            parsed = extract_turn_protocols(final_text, default_source=target_proj, trace_id=turn_trace_id)
+            clean_reply = parsed["clean_text"]
+            actions_dicts = [{"label": a.label, "action": a.action} for a in parsed["action_items"]]
+            voice_dict = (
+                {"text": parsed["voice_block"].text, "lang": parsed["voice_block"].lang}
+                if parsed["voice_block"]
+                else {}
+            )
+
+            self.session_manager.record_turn_stats(
+                chat_id=chat_id,
+                turn_tokens=usage_stats.get("total_tokens"),
+                turn_thinking=usage_stats.get("thinking_tokens"),
+                turn_duration=dur_sec,
+            )
+
+            if clean_reply:
+                self.record_assistant_message(
+                    project=target_proj,
+                    content=clean_reply,
+                    source=source,
+                    chat_id=chat_id,
+                    conversation_id=conv_id,
+                    turn_id=turn_trace_id,
+                    raw_content=final_text,
+                    actions=actions_dicts,
+                    voice=voice_dict,
+                    tools=tools_used,
+                    duration_ms=dur_sec * 1000.0,
+                    tokens=int(usage_stats.get("total_tokens") or 0),
+                    status="error" if turn_status == "ERROR" else "completed",
+                    user_prompt=prompt,
+                )
+
+            yield {"type": "done", "text": clean_reply or final_text, "duration_seconds": dur_sec}
+
+        except Exception as e:
+            turn_status = "ERROR"
+            turn_error = str(e)
+            logger.error("GatewayCore run_streaming_turn error: %s", e, exc_info=True)
+            self.event_bus.publish(
+                event_type="turn.error",
+                project=target_proj,
+                chat_id=chat_id,
+                turn_id=turn_trace_id,
+                source=source,
+                payload={"error": turn_error},
+            )
+            yield {"type": "error", "error": turn_error}
+        finally:
+            self.session_manager.set_busy(chat_id, False)
+            self.active_prompt_count = max(0, self.active_prompt_count - 1)
+            self.clear_turn_lock_if_idle()
+            log_trace_span(
+                trace_id=turn_trace_id,
+                span_id=turn_span_id,
+                operation="agent_turn",
+                status=turn_status,
+                duration_ms=round((time.time() - start_ts) * 1000, 1),
+                source_project=target_proj,
+                model=effective_model or "",
+                permission_preset=effective_perm,
+                tokens=int(usage_stats.get("total_tokens") or 0),
+                error=turn_error[:500] if turn_error else "",
+                metadata={"source": source, "conversation_id": conv_id},
+                trace_file=Path(getattr(self.config, "traces_file", "runtime/traces.jsonl")),
+            )

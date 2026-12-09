@@ -24,6 +24,7 @@ VALID_COMM_MODES = ("isolated", "mesh")
 VALID_HEARTBEAT_STATES = ("idle", "running", "ok", "warning", "error")
 MAX_SCHEDULE_RUNS_ROWS = 2000
 MAX_EVENTS_ROWS = 5000
+MAX_MESSAGES_ROWS = 10000
 
 
 def _chmod_0600(path: Path) -> None:
@@ -104,6 +105,30 @@ class ControlPlaneDB:
                     ON events(source_project, timestamp DESC);
                 CREATE INDEX IF NOT EXISTS idx_events_type_ts
                     ON events(event_type, timestamp DESC);
+
+                CREATE TABLE IF NOT EXISTS messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project TEXT NOT NULL,
+                    chat_id INTEGER NOT NULL DEFAULT 0,
+                    conversation_id TEXT NOT NULL DEFAULT '',
+                    turn_id TEXT NOT NULL DEFAULT '',
+                    role TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'web',
+                    content TEXT NOT NULL DEFAULT '',
+                    raw_content TEXT NOT NULL DEFAULT '',
+                    reports_json TEXT NOT NULL DEFAULT '[]',
+                    actions_json TEXT NOT NULL DEFAULT '[]',
+                    voice_json TEXT NOT NULL DEFAULT '{}',
+                    tools_json TEXT NOT NULL DEFAULT '[]',
+                    duration_ms REAL NOT NULL DEFAULT 0,
+                    tokens INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'completed',
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_messages_project_ts
+                    ON messages(project, created_at DESC, id DESC);
+                CREATE INDEX IF NOT EXISTS idx_messages_turn
+                    ON messages(turn_id);
                 """
             )
         _chmod_0600(self.db_path)
@@ -128,6 +153,24 @@ class ControlPlaneDB:
             d["metadata"] = json.loads(d.get("metadata_json") or "{}")
         except Exception:
             d["metadata"] = {}
+        return d
+
+    @staticmethod
+    def _row_to_message(row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        for json_col, out_key, default_val in (
+            ("reports_json", "reports", []),
+            ("actions_json", "actions", []),
+            ("voice_json", "voice", {}),
+            ("tools_json", "tools", []),
+        ):
+            try:
+                d[out_key] = json.loads(d.get(json_col) or json.dumps(default_val))
+            except Exception:
+                d[out_key] = default_val
+        # Compatibility aliases for frontend / legacy consumers
+        d["text"] = d.get("content", "")
+        d["timestamp"] = d.get("created_at", 0.0)
         return d
 
     def register_project(
@@ -551,6 +594,158 @@ class ControlPlaneDB:
             ).fetchall()
             return [self._row_to_event(r) for r in rows]
 
+    def record_message(
+        self,
+        project: str,
+        role: str,
+        content: str,
+        source: str = "web",
+        chat_id: int = 0,
+        conversation_id: str = "",
+        turn_id: str = "",
+        raw_content: str = "",
+        reports: Optional[List[Dict[str, Any]]] = None,
+        actions: Optional[List[Dict[str, Any]]] = None,
+        voice: Optional[Dict[str, Any]] = None,
+        tools: Optional[List[str]] = None,
+        duration_ms: float = 0.0,
+        tokens: int = 0,
+        status: str = "completed",
+        created_at: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Persist a canonical chat message shared across Telegram, Web UI, and background runners."""
+        pname = (project or "default").strip() or "default"
+        norm_role = (role or "user").strip().lower()
+        if norm_role not in ("user", "assistant", "system"):
+            norm_role = "assistant"
+        ts = time.time() if created_at is None else float(created_at)
+
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO messages (
+                    project, chat_id, conversation_id, turn_id, role, source,
+                    content, raw_content, reports_json, actions_json, voice_json, tools_json,
+                    duration_ms, tokens, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pname,
+                    int(chat_id or 0),
+                    (conversation_id or "").strip(),
+                    (turn_id or "").strip(),
+                    norm_role,
+                    (source or "web").strip().lower(),
+                    (content or "").strip()[:24000],
+                    (raw_content or "").strip()[:48000],
+                    json.dumps(reports or [], ensure_ascii=False),
+                    json.dumps(actions or [], ensure_ascii=False),
+                    json.dumps(voice or {}, ensure_ascii=False),
+                    json.dumps(tools or [], ensure_ascii=False),
+                    float(duration_ms or 0.0),
+                    int(tokens or 0),
+                    (status or "completed").strip().lower(),
+                    ts,
+                ),
+            )
+            row_id = int(cur.lastrowid or 0)
+            conn.execute(
+                """
+                DELETE FROM messages
+                WHERE id NOT IN (
+                    SELECT id FROM messages ORDER BY id DESC LIMIT ?
+                )
+                """,
+                (MAX_MESSAGES_ROWS,),
+            )
+            row = conn.execute("SELECT * FROM messages WHERE id = ?", (row_id,)).fetchone()
+            assert row is not None
+            return self._row_to_message(row)
+
+    def list_messages(
+        self,
+        project: str,
+        limit: int = 50,
+        before_id: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """List canonical messages for a project in chronological ascending order."""
+        pname = (project or "default").strip() or "default"
+        lim = max(1, min(int(limit), 500))
+        with self._connect() as conn:
+            if before_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM messages
+                    WHERE project = ? AND id < ?
+                    ORDER BY id DESC LIMIT ?
+                    """,
+                    (pname, int(before_id), lim),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM messages
+                    WHERE project = ?
+                    ORDER BY id DESC LIMIT ?
+                    """,
+                    (pname, lim),
+                ).fetchall()
+        items = [self._row_to_message(r) for r in reversed(rows)]
+        return items
+
+    def migrate_legacy_chat_history(self, json_path: str | Path) -> int:
+        """One-time import of legacy web_chat_history.json entries into SQLite messages."""
+        legacy = Path(json_path).expanduser()
+        if not legacy.is_file():
+            return 0
+        try:
+            raw = json.loads(legacy.read_text(encoding="utf-8"))
+        except Exception as e:
+            logger.warning("Failed reading legacy chat history %s: %s", legacy, e)
+            return 0
+        if not isinstance(raw, dict):
+            return 0
+
+        imported = 0
+        with self._connect() as conn:
+            for pname, entries in raw.items():
+                if not isinstance(entries, list) or not entries:
+                    continue
+                cnt_row = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM messages WHERE project = ?",
+                    (str(pname),),
+                ).fetchone()
+                if cnt_row and int(cnt_row["cnt"]) > 0:
+                    continue
+                for item in entries:
+                    if not isinstance(item, dict):
+                        continue
+                    txt = str(item.get("text") or "").strip()
+                    if not txt:
+                        continue
+                    role = "user" if item.get("role") == "user" else "assistant"
+                    src = str(item.get("source") or "web").strip().lower()
+                    ts = float(item.get("timestamp") or time.time())
+                    conn.execute(
+                        """
+                        INSERT INTO messages (
+                            project, chat_id, conversation_id, turn_id, role, source,
+                            content, raw_content, reports_json, actions_json, voice_json, tools_json,
+                            duration_ms, tokens, status, created_at
+                        ) VALUES (?, 0, '', '', ?, ?, ?, '', '[]', '[]', '{}', '[]', 0, 0, 'completed', ?)
+                        """,
+                        (str(pname), role, src, txt[:24000], ts),
+                    )
+                    imported += 1
+
+        try:
+            migrated_path = legacy.with_name(legacy.name + ".migrated")
+            os.replace(legacy, migrated_path)
+            _chmod_0600(migrated_path)
+        except OSError as e:
+            logger.warning("Failed renaming legacy chat history %s: %s", legacy, e)
+        return imported
+
     def count_recent_notifications(self, project: str, window_seconds: float = 3600.0) -> int:
         """Count delivered notifications sent by a project within the trailing window."""
         cutoff = time.time() - max(1.0, float(window_seconds))
@@ -718,6 +913,10 @@ def _build_cli_parser() -> argparse.ArgumentParser:
 
     dig_p = sub.add_parser("digest", help="Show aggregated system digest summary")
     dig_p.add_argument("--hours", type=float, default=24.0, help="Trailing time window in hours (default: 24)")
+
+    msg_p = sub.add_parser("messages", help="Show canonical shared chat messages for a project")
+    msg_p.add_argument("--project", required=True, help="Project name")
+    msg_p.add_argument("--limit", type=int, default=20, help="Max messages to return")
     return parser
 
 
@@ -735,6 +934,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         data = db.list_schedule_runs(project=args.project, limit=args.limit)
     elif args.command == "digest":
         data = db.build_digest_data(window_hours=args.hours)
+    elif args.command == "messages":
+        data = db.list_messages(project=args.project, limit=args.limit)
     else:
         parser.print_help()
         return 1
@@ -777,6 +978,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
             for p in data["projects"]:
                 print(f"  - {p['name']}: {p['status']} / {p['last_state']} — {p['last_summary'] or '(no summary)'}")
+        elif args.command == "messages":
+            if not data:
+                print("No messages recorded.")
+            for m in data:
+                ts_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(m["created_at"]))
+                print(f"[{ts_str}] ({m['source']}) {m['role']}: {m['content'][:160]}")
     return 0
 
 

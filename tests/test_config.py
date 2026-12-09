@@ -188,6 +188,7 @@ def test_web_ui_config_defaults_and_overrides(tmp_path):
     assert default_cfg.web_ui_public_host == ""
     assert default_cfg.web_ui_token == ""
     assert default_cfg.web_ui_token_file == "runtime/web_ui_token.txt"
+    assert default_cfg.telegram_sync_web_turns == "summary"
 
     env_file = tmp_path / ".web.env"
     env_file.write_text(
@@ -198,6 +199,7 @@ def test_web_ui_config_defaults_and_overrides(tmp_path):
         "WEB_UI_PUBLIC_HOST=tailscale\n"
         "WEB_UI_TOKEN=custom-tok\n"
         "WEB_UI_TOKEN_FILE=runtime/custom_web_tok.txt\n"
+        "TELEGRAM_SYNC_WEB_TURNS=full\n"
     )
     cfg = Config.load(env_path=env_file)
     assert cfg.web_ui_enabled is True
@@ -206,4 +208,5 @@ def test_web_ui_config_defaults_and_overrides(tmp_path):
     assert cfg.web_ui_public_host == "tailscale"
     assert cfg.web_ui_token == "custom-tok"
     assert cfg.web_ui_token_file == "runtime/custom_web_tok.txt"
+    assert cfg.telegram_sync_web_turns == "full"
 

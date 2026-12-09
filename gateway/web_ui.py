@@ -1,18 +1,17 @@
-"""gateway/web_ui.py — Optional Parallel Mobile Web UI Server (aiohttp).
+"""gateway/web_ui.py — Thin Parallel Mobile Web UI Adapter (aiohttp).
 
-Runs alongside the Telegram bot sharing ControlPlaneDB, TaskScheduler, SessionManager,
-AgyBridge, and runtime/artifacts/. Disabled by default (WEB_UI_ENABLED=false).
+Delegates all business logic, turn execution, locking, protocol extraction, and
+canonical storage to GatewayCore + ControlPlaneDB + EventBus. Disabled by default
+(WEB_UI_ENABLED=false).
 """
 
 from __future__ import annotations
 
 import asyncio
 import hmac
-import html as std_html
 import json
 import logging
 import os
-import re
 import secrets
 import time
 from pathlib import Path
@@ -21,21 +20,11 @@ from urllib.parse import quote
 
 from aiohttp import web
 
-from gateway.agy_bridge import AgyBridge
-from gateway.config import COMPACT_TURN_REMINDER
-from gateway.control_plane import install_project_bus_rule
 from gateway.lan_media import _normalize_public_host, detect_lan_ip, detect_tailscale_ip
-from gateway.message_formatter import (
-    extract_agy_action_blocks,
-    extract_agy_file_blocks,
-    extract_agy_voice_block,
-    format_tool_summary,
-)
 from gateway.web_ui_template import render_web_ui_spa
 
 logger = logging.getLogger(__name__)
 
-MAX_CHAT_HISTORY_PER_PROJECT = 40
 AUTH_COOKIE_NAME = "agy_web_token"
 
 
@@ -47,17 +36,8 @@ def _chmod_0600(path: Path) -> None:
         pass
 
 
-_HTML_TAG_RE = re.compile(r"<[^>]+>")
-
-
-def _html_to_plain(text: str) -> str:
-    """Strip Telegram HTML formatting tags and unescape entities for plain SSE summaries."""
-    stripped = _HTML_TAG_RE.sub("", text or "")
-    return std_html.unescape(stripped).strip()
-
-
 class WebUIServer:
-    """Async aiohttp HTTP/SSE server for the parallel mobile Web Cockpit."""
+    """Thin aiohttp HTTP/SSE adapter over GatewayCore and EventBus."""
 
     def __init__(
         self,
@@ -67,17 +47,12 @@ class WebUIServer:
         public_host: str = "",
         token: str = "",
         token_file: str | Path = "runtime/web_ui_token.txt",
-        history_file: Optional[str | Path] = None,
     ) -> None:
         self.bot = bot
         self.bind_host = (bind_host or "0.0.0.0").strip()
         self.port = max(0, int(port))
         self.public_host = _normalize_public_host(public_host)
         self.token_file = Path(token_file).expanduser()
-        if history_file is not None:
-            self.history_file = Path(history_file).expanduser()
-        else:
-            self.history_file = self.token_file.parent / "web_chat_history.json"
 
         raw_tok = (token or "").strip()
         if raw_tok.lower() == "none":
@@ -89,9 +64,6 @@ class WebUIServer:
         else:
             self.auth_enabled = True
             self.auth_token = self._load_or_create_token()
-
-        self._chat_history: Dict[str, List[Dict[str, Any]]] = {}
-        self._load_history()
 
         self._runner: Optional[web.AppRunner] = None
         self._site: Optional[web.TCPSite] = None
@@ -116,31 +88,6 @@ class WebUIServer:
             logger.warning("Failed persisting Web UI token to %s: %s", self.token_file, e)
         return generated
 
-    def _load_history(self) -> None:
-        if not self.history_file.is_file():
-            self._chat_history = {}
-            return
-        try:
-            raw = json.loads(self.history_file.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                self._chat_history = {
-                    str(k): [m for m in v if isinstance(m, dict)][-MAX_CHAT_HISTORY_PER_PROJECT:]
-                    for k, v in raw.items()
-                    if isinstance(v, list)
-                }
-        except Exception:
-            self._chat_history = {}
-
-    def _save_history(self) -> None:
-        try:
-            self.history_file.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.history_file.with_name(f".{self.history_file.name}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(self._chat_history, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(tmp, self.history_file)
-            _chmod_0600(self.history_file)
-        except OSError as e:
-            logger.warning("Failed saving Web UI chat history: %s", e)
-
     def record_chat_message(
         self,
         project: str,
@@ -148,21 +95,14 @@ class WebUIServer:
         text: str,
         source: str = "web",
     ) -> None:
-        """Append a user or assistant message to the shared per-project transcript."""
-        pname = (project or "default").strip() or "default"
-        clean_text = (text or "").strip()
-        if not clean_text:
-            return
-        items = self._chat_history.setdefault(pname, [])
-        items.append({
-            "role": "user" if role == "user" else "assistant",
-            "text": clean_text[:12000],
-            "source": source,
-            "timestamp": time.time(),
-        })
-        if len(items) > MAX_CHAT_HISTORY_PER_PROJECT:
-            self._chat_history[pname] = items[-MAX_CHAT_HISTORY_PER_PROJECT:]
-        self._save_history()
+        """Backward-compatible wrapper delegating message recording to ControlPlaneDB."""
+        if hasattr(self.bot, "control_plane"):
+            self.bot.control_plane.record_message(
+                project=project,
+                role=role,
+                content=text,
+                source=source,
+            )
 
     def resolve_bind_host(self) -> str:
         """Resolve TCP bind host ('tailscale' binds directly to the Tailscale IPv4 interface)."""
@@ -230,6 +170,8 @@ class WebUIServer:
         return bool(self._extract_request_token(request))
 
     def _default_chat_id(self) -> int:
+        if hasattr(self.bot, "core"):
+            return self.bot.core.resolve_default_chat_id()
         provider = getattr(self.bot, "_default_chat_id_provider", None)
         if callable(provider):
             cid = provider()
@@ -248,6 +190,7 @@ class WebUIServer:
         app = web.Application()
         app.router.add_get("/", self._handle_index)
         app.router.add_post("/api/auth", self._handle_auth)
+        app.router.add_get("/api/events", self._handle_events_sse)
         app.router.add_get("/api/state", self._handle_get_state)
         app.router.add_post("/api/projects/{name}/status", self._handle_project_status)
         app.router.add_post("/api/projects/{name}/role", self._handle_project_role)
@@ -284,7 +227,6 @@ class WebUIServer:
 
         self._runner = runner
         self._site = site
-        # Resolve actual bound port (supports port=0 in tests)
         if getattr(site, "_server", None) and site._server.sockets:
             self.port = int(site._server.sockets[0].getsockname()[1])
         self.is_running = True
@@ -292,8 +234,10 @@ class WebUIServer:
         return self.port
 
     async def stop(self) -> None:
-        """Shut down the aiohttp Web UI server cleanly."""
+        """Close all SSE subscribers and shut down the aiohttp Web UI server cleanly."""
         self.is_running = False
+        if hasattr(self.bot, "event_bus"):
+            self.bot.event_bus.close_all_subscribers()
         self._site = None
         if self._runner is not None:
             try:
@@ -342,6 +286,52 @@ class WebUIServer:
             max_age=2592000,
         )
         return resp
+
+    async def _handle_events_sse(self, request: web.Request) -> web.StreamResponse:
+        """Global EventBus SSE stream pushing real-time Telegram/Scheduler/Bus updates to browsers."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+
+        response = web.StreamResponse(
+            status=200,
+            headers={
+                "Content-Type": "text/event-stream; charset=utf-8",
+                "Cache-Control": "no-cache, no-transform",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+        await response.prepare(request)
+        await response.write(b'data: {"type":"connected"}\n\n')
+
+        event_bus = getattr(self.bot, "event_bus", None)
+        if event_bus is None:
+            await response.write_eof()
+            return response
+
+        try:
+            async with event_bus.subscribe() as q:
+                while self.is_running:
+                    try:
+                        ev = await asyncio.wait_for(q.get(), timeout=20.0)
+                    except asyncio.TimeoutError:
+                        await response.write(b": keepalive\n\n")
+                        continue
+                    if ev is None:
+                        break
+                    line = f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8")
+                    await response.write(line)
+        except (asyncio.CancelledError, ConnectionResetError, OSError):
+            pass
+        except Exception as e:
+            logger.debug("Global SSE stream closed: %s", e)
+
+        try:
+            await response.write_eof()
+        except Exception:
+            pass
+        return response
 
     async def _handle_get_state(self, request: web.Request) -> web.Response:
         denied = self._require_auth_or_401(request)
@@ -394,13 +384,11 @@ class WebUIServer:
             return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
         new_status = str((body or {}).get("status") or "").strip().lower()
         try:
-            updated = self.bot.control_plane.set_project_status(pname, new_status)
+            updated = self.bot.core.set_project_status(pname, new_status, source="web")
         except ValueError as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
         if updated is None:
             return web.json_response({"ok": False, "error": f"Project '{pname}' not found"}, status=404)
-        if new_status == "stopped" and hasattr(self.bot, "scheduler"):
-            self.bot.scheduler.set_project_tasks_enabled(pname, enabled=False)
         return web.json_response({"ok": True, "project": updated})
 
     async def _handle_project_role(self, request: web.Request) -> web.Response:
@@ -413,7 +401,7 @@ class WebUIServer:
         except Exception:
             return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
         role_txt = str((body or {}).get("role") or "").strip()
-        updated = self.bot.control_plane.set_project_role(pname, role_txt)
+        updated = self.bot.core.set_project_role(pname, role_txt, source="web")
         if updated is None:
             return web.json_response({"ok": False, "error": f"Project '{pname}' not found"}, status=404)
         return web.json_response({"ok": True, "project": updated})
@@ -423,15 +411,10 @@ class WebUIServer:
         if denied is not None:
             return denied
         pname = request.match_info["name"].strip()
-        proj = self.bot.control_plane.get_project(pname)
-        if proj is None:
-            return web.json_response({"ok": False, "error": f"Project '{pname}' not found"}, status=404)
-        ppath = Path(proj["path"])
-        if not ppath.is_dir():
-            return web.json_response({"ok": False, "error": f"Directory missing: {ppath}"}, status=400)
-        fallback_cli = str((Path(__file__).resolve().parent.parent / "agy-bus").resolve())
-        rule_path = install_project_bus_rule(pname, ppath, fallback_cli_path=fallback_cli)
-        self.bot.control_plane.mark_rule_installed(pname, True)
+        rule_path, err = self.bot.core.init_project_rule(pname, source="web")
+        if rule_path is None:
+            status = 404 if "not found" in err else 400
+            return web.json_response({"ok": False, "error": err}, status=status)
         return web.json_response({"ok": True, "rule_path": str(rule_path)})
 
     async def _handle_project_open(self, request: web.Request) -> web.Response:
@@ -442,16 +425,10 @@ class WebUIServer:
         chat_id = self._default_chat_id()
         if not chat_id:
             return web.json_response({"ok": False, "error": "No active chat session available"}, status=400)
-        if self.bot.session_manager.is_busy(chat_id):
-            return web.json_response({"ok": False, "error": "A turn is currently running"}, status=409)
-        session = self.bot.session_manager.get_session(chat_id)
-        if pname not in session.projects:
-            proj = self.bot.control_plane.get_project(pname)
-            if proj is None:
-                return web.json_response({"ok": False, "error": f"Project '{pname}' not found"}, status=404)
-            self.bot.session_manager.create_project(chat_id, pname, proj["path"])
-        else:
-            self.bot.session_manager.open_project(chat_id, pname)
+        ok, err = self.bot.core.open_project(chat_id, pname, source="web")
+        if not ok:
+            status = 409 if "running" in err else 404
+            return web.json_response({"ok": False, "error": err}, status=status)
         return web.json_response({"ok": True, "active_project": pname})
 
     async def _handle_schedule_add(self, request: web.Request) -> web.Response:
@@ -470,12 +447,13 @@ class WebUIServer:
         prompt = str((body or {}).get("prompt") or "").strip()
         kind = str((body or {}).get("kind") or "cron").strip().lower()
         try:
-            task = self.bot.scheduler.add_task(
+            task = self.bot.core.add_schedule(
                 chat_id=chat_id,
                 project=project,
                 schedule=schedule,
                 prompt=prompt,
                 kind=kind,
+                source="web",
             )
         except ValueError as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
@@ -486,11 +464,10 @@ class WebUIServer:
         if denied is not None:
             return denied
         tid = request.match_info["task_id"].strip()
-        task = self.bot.scheduler.get_task(tid)
-        if task is None:
+        updated = self.bot.core.toggle_schedule(tid, source="web")
+        if updated is None:
             return web.json_response({"ok": False, "error": "Task not found"}, status=404)
-        updated = self.bot.scheduler.set_enabled(tid, enabled=not task.enabled)
-        return web.json_response({"ok": True, "task": updated.to_dict() if updated else None})
+        return web.json_response({"ok": True, "task": updated.to_dict()})
 
     async def _handle_schedule_run(self, request: web.Request) -> web.Response:
         denied = self._require_auth_or_401(request)
@@ -508,7 +485,7 @@ class WebUIServer:
         if denied is not None:
             return denied
         tid = request.match_info["task_id"].strip()
-        removed = self.bot.scheduler.remove_task(tid)
+        removed = self.bot.core.delete_schedule(tid, source="web")
         if not removed:
             return web.json_response({"ok": False, "error": "Task not found"}, status=404)
         return web.json_response({"ok": True, "deleted": tid})
@@ -523,13 +500,14 @@ class WebUIServer:
         conv_id = None
         if session and proj in session.projects:
             conv_id = session.projects[proj].get("conversation_id")
+        messages = self.bot.control_plane.list_messages(project=proj, limit=50)
         return web.json_response({
             "ok": True,
             "project": proj,
             "conversation_id": conv_id,
             "model": (session.model if session else None) or getattr(self.bot.config, "default_model", ""),
             "busy": bool(session.is_busy) if session else False,
-            "messages": list(self._chat_history.get(proj, [])),
+            "messages": messages,
         })
 
     async def _handle_chat_send(self, request: web.Request) -> web.StreamResponse:
@@ -550,26 +528,12 @@ class WebUIServer:
             return web.json_response({"ok": False, "error": "No active chat_id configured"}, status=400)
 
         req_proj = str((body or {}).get("project") or "").strip()
-
-        async with self.bot._get_chat_lock(chat_id):
-            session = self.bot.session_manager.get_session(chat_id)
-            if session.is_busy:
-                return web.json_response(
-                    {"ok": False, "error": "Session is currently busy. Use Steer or Stop first."},
-                    status=409,
-                )
-
-            target_proj = req_proj or session.active_project or "default"
-            if target_proj not in session.projects:
-                cp_proj = self.bot.control_plane.get_project(target_proj) if hasattr(self.bot, "control_plane") else None
-                target_path = (cp_proj or {}).get("path") or self.bot.config.agy_working_dir or os.getcwd()
-                self.bot.session_manager.create_project(chat_id, target_proj, target_path)
-            elif session.active_project != target_proj:
-                self.bot.session_manager.open_project(chat_id, target_proj)
-
-            session = self.bot.session_manager.get_session(chat_id)
-            self.bot.session_manager.set_busy(chat_id, True)
-            self.bot._active_prompt_count += 1
+        session = self.bot.session_manager.get_session(chat_id)
+        if session.is_busy:
+            return web.json_response(
+                {"ok": False, "error": "Session is currently busy. Use Steer or Stop first."},
+                status=409,
+            )
 
         response = web.StreamResponse(
             status=200,
@@ -590,39 +554,6 @@ class WebUIServer:
             async with emit_lock:
                 await response.write(line)
 
-        self.record_chat_message(target_proj, "user", prompt, source="web")
-
-        effective_model = session.model or self.bot.config.default_model or None
-        effective_effort = session.effort or self.bot.config.default_effort or None
-        effective_perm = session.get_permission_preset(
-            project_name=target_proj,
-            default=getattr(self.bot.config, "default_permission_preset", "auto"),
-        )
-        effective_dir = session.active_path() or self.bot.config.agy_working_dir or None
-        followup_prompt = (
-            COMPACT_TURN_REMINDER
-            if (self.bot.config.system_prompt and self.bot.config.system_prompt.strip())
-            else None
-        )
-
-        await emit({
-            "type": "start",
-            "project": target_proj,
-            "model": effective_model or "default",
-        })
-
-        bridge = self.bot.active_bridges.get(chat_id)
-        if bridge is None:
-            bridge = AgyBridge(
-                agy_bin=self.bot.config.get_resolved_agy_bin(),
-                default_working_dir=effective_dir,
-                timeout_seconds=self.bot.config.agy_timeout_seconds,
-                system_prompt=self.bot.config.system_prompt,
-                keep_alive=True,
-                followup_system_prompt=followup_prompt,
-            )
-            self.bot.active_bridges[chat_id] = bridge
-
         async def _keepalive_loop() -> None:
             try:
                 while True:
@@ -637,69 +568,16 @@ class WebUIServer:
                 pass
 
         keepalive_task = asyncio.create_task(_keepalive_loop())
-
-        final_text = ""
-        dur_sec = 0.0
-        usage_stats: Dict[str, Any] = {}
         try:
-            async for event in bridge.run_streaming(
-                prompt=prompt,
-                conversation_id=session.conversation_id,
-                working_dir=effective_dir,
-                model=effective_model,
-                effort=effective_effort,
-                permission_preset=effective_perm,
-            ):
-                if event.type == "init":
-                    if event.conversation_id:
-                        self.bot.session_manager.set_conversation_id(chat_id, event.conversation_id)
-                    await emit({"type": "init", "conversation_id": event.conversation_id})
-                elif event.type == "tool":
-                    raw_summary = format_tool_summary(
-                        event.tool_name or "tool",
-                        event.tool_state or "ACTIVE",
-                        event.tool_info or {},
-                        duration_seconds=event.duration_seconds,
-                    )
-                    await emit({
-                        "type": "tool",
-                        "step_index": event.step_index,
-                        "tool_name": event.tool_name,
-                        "state": event.tool_state,
-                        "duration_seconds": event.duration_seconds,
-                        "summary": _html_to_plain(raw_summary),
-                    })
-                elif event.type in ("checkpoint", "step_update"):
-                    await emit({"type": "status", "text": "Thinking..."})
-                elif event.type == "text_delta":
-                    final_text += event.text_delta
-                    await emit({"type": "text_delta", "text": event.text_delta})
-                elif event.type == "result":
-                    if event.response:
-                        final_text = event.response
-                    dur_sec = float(event.duration_seconds or 0.0)
-                    usage_stats = event.usage or {}
-                    if event.status == "ERROR":
-                        await emit({"type": "error", "error": event.response or "Execution failed"})
-                    break
-                elif event.type == "error":
-                    await emit({"type": "error", "error": event.response or "Bridge error"})
-                    break
-
-            clean_reply, _ = extract_agy_voice_block(final_text)
-            clean_reply, _ = extract_agy_action_blocks(clean_reply)
-            clean_reply, _ = extract_agy_file_blocks(clean_reply)
-            clean_reply = clean_reply.strip()
-
-            self.bot.session_manager.record_turn_stats(
+            async for ev in self.bot.core.run_streaming_turn(
                 chat_id=chat_id,
-                turn_tokens=usage_stats.get("total_tokens"),
-                turn_thinking=usage_stats.get("thinking_tokens"),
-                turn_duration=dur_sec,
-            )
-            if clean_reply:
-                self.record_chat_message(target_proj, "assistant", clean_reply, source="web")
-            await emit({"type": "done", "text": clean_reply or final_text, "duration_seconds": dur_sec})
+                project=req_proj,
+                prompt=prompt,
+                source="web",
+            ):
+                await emit(ev)
+        except RuntimeError as e:
+            await emit({"type": "error", "error": str(e)})
         except Exception as e:
             logger.error("Web UI chat send error: %s", e, exc_info=True)
             try:
@@ -707,8 +585,6 @@ class WebUIServer:
             except Exception:
                 pass
         finally:
-            self.bot.session_manager.set_busy(chat_id, False)
-            self.bot._active_prompt_count = max(0, self.bot._active_prompt_count - 1)
             keepalive_task.cancel()
             try:
                 await keepalive_task
@@ -733,14 +609,11 @@ class WebUIServer:
         if not inst:
             return web.json_response({"ok": False, "error": "Instruction cannot be empty"}, status=400)
         chat_id = self._default_chat_id()
-        bridge = self.bot.active_bridges.get(chat_id) if chat_id else None
-        if bridge and bridge.is_running():
-            ok = await bridge.steer(inst)
-            if ok and chat_id:
-                session = self.bot.session_manager.get_session(chat_id)
-                active_proj = session.active_project or "default"
-                self.record_chat_message(active_proj, "user", f"[Steer] {inst}", source="web")
-            return web.json_response({"ok": bool(ok)})
+        if not chat_id:
+            return web.json_response({"ok": False, "error": "No active chat session"}, status=400)
+        ok = await self.bot.core.steer_turn(chat_id, inst, source="web")
+        if ok:
+            return web.json_response({"ok": True})
         return web.json_response({"ok": False, "error": "No active running turn to steer"}, status=409)
 
     async def _handle_chat_stop(self, request: web.Request) -> web.Response:
@@ -748,11 +621,8 @@ class WebUIServer:
         if denied is not None:
             return denied
         chat_id = self._default_chat_id()
-        bridge = self.bot.active_bridges.get(chat_id) if chat_id else None
-        if bridge:
-            await bridge.stop()
         if chat_id:
-            self.bot.session_manager.set_busy(chat_id, False)
+            await self.bot.core.stop_turn(chat_id, source="web")
         return web.json_response({"ok": True})
 
     async def _handle_reports_list(self, request: web.Request) -> web.Response:

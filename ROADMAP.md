@@ -73,6 +73,13 @@ This document outlines the milestones and roadmap for integrating new Google Ant
 
 ---
 
+### 📋 Milestone 10: Shared Core & Adapter Decoupling (Phase A & Phase B)
+- [x] **10.1 Canonical SQLite `messages` Table & Migration (`gateway/control_plane.py`)**: Unified multi-channel transcript store replacing `runtime/web_chat_history.json` with automatic one-time migration.
+- [x] **10.2 Pure Realtime `EventBus` & Global `/api/events` SSE (`gateway/event_bus.py`, `gateway/web_ui.py`)**: Lossless in-process pub/sub streaming live Telegram/Scheduler/Bus events to connected Web UI clients.
+- [x] **10.3 Shared `GatewayCore` Layer (`gateway/core.py`) & `TELEGRAM_SYNC_WEB_TURNS`**: Consolidated `TurnRunner`, locking, protocol extraction, and project/schedule controls across Telegram & Web UI, plus configurable Web-to-Telegram summary sync (`summary` | `full` | `off`).
+
+---
+
 ## Status Log
 
 | Milestone | Feature Description | Status | Completed At |
@@ -86,3 +93,4 @@ This document outlines the milestones and roadmap for integrating new Google Ant
 | **Milestone 7** | Voice Broadcast & Spoken Audio Subsystem | ✅ Completed | 2026-08-20 |
 | **Milestone 8** | Project Control Plane, `agy-bus` CLI, `/board` & `/digest` | ✅ Completed | 2026-12-06 |
 | **Milestone 9** | Optional Parallel Mobile Web UI & Telegram Deep Links | ✅ Completed | 2026-12-08 |
+| **Milestone 10** | Shared `GatewayCore`, `EventBus`, & SQLite `messages` Decoupling | ✅ Completed | 2026-12-08 |
