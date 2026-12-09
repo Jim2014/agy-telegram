@@ -58,6 +58,14 @@ This document outlines the milestones and roadmap for integrating new Google Ant
 
 ---
 
+### 📋 Milestone 8: Project Control Plane, Local Bus (`agy-bus`), Control Board & System Digest
+- [x] **8.1 SQLite Control Plane (`gateway/control_plane.py`)**: Zero-dependency `runtime/control_plane.db` (`0600`) tracking project status (`active`/`paused`/`stopped`), `isolated`/`mesh` modes, live heartbeats, run history, and event logs.
+- [x] **8.2 Local Unix Domain Socket Bus & Stdlib CLI (`gateway/bus_server.py`, `gateway/bus_cli.py`, `agy-bus`)**: Zero-port `0600` Unix socket RPC server and pure-stdlib CLI (`ping`, `whoami`, `status`, `heartbeat`, `notify`, `schedule`) with self-scheduling guardrails and hourly notification rate limits.
+- [x] **8.3 Self-Documenting Rule Injection (`/new --init`, `/board init`)**: Installs minimal static `.agents/rules/agy-bus.md` referencing `agy-bus --help` so projects always discover live CLI usage without doc drift.
+- [x] **8.4 Mobile HTML Control Board (`/board`) & Zero-Token Digest (`/digest`)**: Standalone HTML dashboard with 1-tap copy commands and zero-token SQLite digest reports.
+
+---
+
 ## Status Log
 
 | Milestone | Feature Description | Status | Completed At |
@@ -68,3 +76,5 @@ This document outlines the milestones and roadmap for integrating new Google Ant
 | **Milestone 4** | Quota, Skills, Artifacts & Adaptive LRU Menu | ✅ Completed | 2026-08-19 |
 | **Milestone 5** | Interactive UI (Buttons, Expandable, Reactions) | ✅ Completed | 2026-08-19 |
 | **Milestone 6** | Dynamic Placeholders, Clean HTML Delivery & Pinned Banner | ✅ Completed | 2026-08-19 |
+| **Milestone 7** | Voice Broadcast & Spoken Audio Subsystem | ✅ Completed | 2026-08-20 |
+| **Milestone 8** | Project Control Plane, `agy-bus` CLI, `/board` & `/digest` | ✅ Completed | 2026-12-06 |

@@ -19,11 +19,15 @@ if _repo_root not in sys.path:
     sys.path.insert(0, _repo_root)
 
 from gateway.agy_bridge import AgyBridge, AgyEvent
+from gateway.board_renderer import format_digest_telegram_html
+from gateway.bus_server import BusServer
 from gateway.commands import (
     handle_callback_query as cmd_handle_callback_query,
     handle_cmd_artifacts as cmd_handle_artifacts,
+    handle_cmd_board as cmd_handle_board,
     handle_cmd_busy as cmd_handle_busy,
     handle_cmd_delete as cmd_handle_delete,
+    handle_cmd_digest as cmd_handle_digest,
     handle_cmd_dir as cmd_handle_dir,
     handle_cmd_effort as cmd_handle_effort,
     handle_cmd_export as cmd_handle_export,
@@ -46,8 +50,10 @@ from gateway.commands import (
     handle_cmd_voice as cmd_handle_voice,
 )
 from gateway.config import COMPACT_TURN_REMINDER, Config
+from gateway.control_plane import ControlPlaneDB
 from gateway.pairing import PairingManager
 from gateway.scheduler import ScheduledTask, TaskScheduler, is_quiet_heartbeat_reply
+from gateway.lan_media import LanMediaServer, build_external_lan_url
 from gateway.ipc_router import (
     DEFAULT_MAX_HOPS,
     IPCCall,
@@ -70,6 +76,7 @@ from gateway.message_formatter import (
     AgyActionItem,
     AgyFileBlock,
     AgyVoiceBlock,
+    build_auto_export_preview,
     distill_spoken_summary,
     escape_html,
     extract_agy_action_blocks,
@@ -80,9 +87,11 @@ from gateway.message_formatter import (
     format_streaming_message,
     format_tool_summary,
     generate_standalone_html,
+    looks_like_raw_html_document,
     render_agy_file,
     should_export_as_file,
     split_text_chunks,
+    wrap_raw_html_for_mobile,
 )
 from gateway.session_manager import ChatSession, SessionManager
 from gateway.telegram_client import TelegramAPIError, TelegramClient, format_exception_brief
@@ -90,10 +99,12 @@ from gateway.ui_keyboards import (
     COMMAND_ALIASES,
     build_actions_keyboard,
     build_adaptive_bot_commands,
+    build_bus_notify_keyboard,
     build_decision_keyboard,
     build_ipc_accordion_keyboard,
     build_pinned_banner_keyboard,
     build_reply_keyboard,
+    build_schedule_receipt_keyboard,
     build_voice_keyboard,
     build_voice_play_button,
 )
@@ -127,6 +138,122 @@ class AgyTelegramBot:
         self.started_at = time.time()
         self._chat_locks: Dict[int, asyncio.Lock] = {}
         self._prompt_queues: Dict[int, List[Dict[str, Any]]] = {}
+        self._chat_edit_backoff_until: Dict[int, float] = {}
+        self.lan_media = LanMediaServer(
+            bind_host=getattr(config, "lan_media_bind", "0.0.0.0"),
+            port=int(getattr(config, "lan_media_port", 8766)),
+            store_file=getattr(config, "lan_media_store_file", "runtime/lan_media_tokens.json"),
+            public_host=getattr(config, "lan_media_public_host", ""),
+        )
+        cp_db_cfg = getattr(config, "control_plane_db", "runtime/control_plane.db")
+        if cp_db_cfg == "runtime/control_plane.db" and self._runtime_dir != Path("runtime"):
+            cp_db_cfg = str(self._runtime_dir / "control_plane.db")
+        bus_sock_cfg = getattr(config, "bus_socket_path", "runtime/bus.sock")
+        if bus_sock_cfg == "runtime/bus.sock" and self._runtime_dir != Path("runtime"):
+            bus_sock_cfg = str(self._runtime_dir / "bus.sock")
+
+        self.control_plane = ControlPlaneDB(db_path=cp_db_cfg)
+        self.bus_server = BusServer(
+            socket_path=bus_sock_cfg,
+            control_plane=self.control_plane,
+            scheduler=self.scheduler,
+            notify_callback=self._handle_bus_notify,
+            receipt_callback=self._handle_bus_schedule_receipt,
+            default_chat_id_provider=self._default_chat_id_provider,
+            default_min_interval=int(getattr(config, "bus_min_schedule_interval", 300)),
+            default_max_schedules=int(getattr(config, "bus_max_schedules_per_project", 5)),
+            default_rate_limit=int(getattr(config, "bus_rate_limit_per_hour", 20)),
+        )
+
+    def _default_chat_id_provider(self) -> Optional[int]:
+        """Return default Telegram chat_id from config whitelist or active sessions."""
+        allowed = getattr(self.config, "allowed_chat_ids", set())
+        if allowed:
+            return int(sorted(allowed)[0])
+        sessions = getattr(self.session_manager, "_sessions", {})
+        if sessions:
+            return int(next(iter(sessions.keys())))
+        return None
+
+    def _sync_control_plane_projects(self) -> None:
+        """Sync all persisted session projects into the Control Plane SQLite store."""
+        sessions = getattr(self.session_manager, "_sessions", {})
+        for cid, sess in sessions.items():
+            if sess.projects:
+                self.control_plane.sync_from_session(
+                    chat_id=cid,
+                    projects=sess.projects,
+                    default_max_schedules=int(getattr(self.config, "bus_max_schedules_per_project", 5)),
+                    default_min_interval=int(getattr(self.config, "bus_min_schedule_interval", 300)),
+                    default_rate_limit=int(getattr(self.config, "bus_rate_limit_per_hour", 20)),
+                )
+
+    async def _handle_bus_notify(
+        self,
+        chat_id: int,
+        project: str,
+        level: str,
+        title: str,
+        message: str,
+    ) -> None:
+        """Deliver a proactive project notification received over the local Unix bus."""
+        if not self.is_chat_authorized(chat_id):
+            logger.warning("Skipping bus notification from %s for unauthorized chat %s", project, chat_id)
+            return
+        icon = "🚨" if level == "alert" else "📣"
+        lvl_tag = "Alert" if level == "alert" else "Update"
+        header = f"{icon} <b>[{escape_html(project)} · {lvl_tag}]</b>"
+        if title:
+            header += f" <b>{escape_html(title)}</b>"
+        body = format_final_result(message, project_name=project)
+        full_msg = f"{header}\n\n{body}"
+        markup = build_bus_notify_keyboard(project)
+        chunks = split_text_chunks(full_msg, chunk_size=4000)
+        for idx, chunk in enumerate(chunks):
+            await self._safe_send_message(
+                chat_id=chat_id,
+                text=chunk,
+                reply_markup=markup if idx == len(chunks) - 1 else None,
+            )
+
+    async def _handle_bus_schedule_receipt(
+        self,
+        chat_id: int,
+        project: str,
+        action: str,
+        task: ScheduledTask,
+    ) -> None:
+        """Send a confirmation receipt when a project registers its own scheduled task."""
+        if not self.is_chat_authorized(chat_id):
+            return
+        icon = "💓" if task.kind == "heartbeat" else "⏰"
+        prompt_prev = task.prompt.strip().replace("\n", " ")
+        if len(prompt_prev) > 120:
+            prompt_prev = prompt_prev[:117] + "..."
+        msg = (
+            f"{icon} <b>Self-Scheduled Task Registered</b>\n"
+            f"• <b>Project:</b> <code>{escape_html(project)}</code>\n"
+            f"• <b>Task ID:</b> <code>{escape_html(task.task_id)}</code> ({escape_html(task.kind)})\n"
+            f"• <b>Schedule:</b> <code>{escape_html(task.schedule)}</code>\n"
+            f"• <b>Prompt:</b> <i>{escape_html(prompt_prev)}</i>"
+        )
+        await self._safe_send_message(
+            chat_id=chat_id,
+            text=msg,
+            reply_markup=build_schedule_receipt_keyboard(task.task_id),
+        )
+
+    def _resolve_lan_media_url(self, target_path: Path) -> Optional[str]:
+        """Resolve an accessible same-LAN URL for a workspace media file (if enabled)."""
+        if self.lan_media.is_running:
+            url = self.lan_media.register_file(target_path)
+            if url:
+                return url
+        ext_base = getattr(self.config, "lan_file_base_url", "")
+        if ext_base:
+            ext_root = getattr(self.config, "lan_file_root_dir", "") or self.config.agy_working_dir
+            return build_external_lan_url(target_path, base_url=ext_base, root_dir=ext_root)
+        return None
 
     def _get_chat_lock(self, chat_id: int) -> asyncio.Lock:
         """Return per-chat asyncio lock serializing busy checks and prompt admission."""
@@ -201,6 +328,20 @@ class AgyTelegramBot:
             )
         except asyncio.CancelledError:
             raise
+        except TelegramAPIError as e:
+            if e.error_code == 429 and e.retry_after:
+                backoff_until = time.time() + float(e.retry_after)
+                self._chat_edit_backoff_until[chat_id] = max(
+                    self._chat_edit_backoff_until.get(chat_id, 0.0),
+                    backoff_until,
+                )
+            logger.warning(
+                "Telegram edit_message_text failed for chat %s, msg %s: %s",
+                chat_id,
+                message_id,
+                format_exception_brief(e),
+            )
+            return None
         except Exception as e:
             logger.warning(
                 "Telegram edit_message_text failed for chat %s, msg %s: %s",
@@ -445,8 +586,22 @@ class AgyTelegramBot:
 
         await self._notify_restart()
 
+        if getattr(self.config, "lan_media_enabled", False):
+            try:
+                bound_port = self.lan_media.start()
+                logger.info("Same-LAN media server listening on %s:%d", self.lan_media.bind_host, bound_port)
+            except OSError as e:
+                logger.warning("Failed to start same-LAN media server on port %s: %s", getattr(self.config, "lan_media_port", 8766), e)
+
         if getattr(self.config, "scheduler_enabled", True):
             self.scheduler.start(self._execute_scheduled_task)
+
+        self._sync_control_plane_projects()
+        if getattr(self.config, "bus_enabled", True):
+            try:
+                await self.bus_server.start()
+            except OSError as e:
+                logger.warning("Failed to start local bus server: %s", e)
 
         offset: Optional[int] = None
         consecutive_errors = 0
@@ -489,12 +644,16 @@ class AgyTelegramBot:
                     logger.warning("Error fetching Telegram updates (attempt %d): %s. Retrying in %ds...", consecutive_errors, e, wait_time)
                     await asyncio.sleep(wait_time)
         finally:
+            await self.bus_server.stop()
             await self.scheduler.stop()
+            self.lan_media.stop()
 
     async def stop(self) -> None:
         """Gracefully stop the bot runner and interrupt active agy processes."""
         self.running = False
+        await self.bus_server.stop()
         await self.scheduler.stop()
+        self.lan_media.stop()
         for bridge in list(self.active_bridges.values()):
             try:
                 await bridge.stop()
@@ -704,6 +863,10 @@ class AgyTelegramBot:
         elif canonical_cmd == "schedule":
             default_kind = "heartbeat" if clean_cmd == "heartbeat" else "cron"
             await self.handle_cmd_schedule(chat_id, arg, default_kind=default_kind)
+        elif canonical_cmd == "board":
+            await self.handle_cmd_board(chat_id, arg)
+        elif canonical_cmd == "digest":
+            await self.handle_cmd_digest(chat_id, arg)
         elif canonical_cmd == "logs":
             default_view = "traces" if clean_cmd in ("traces", "trace") else "errors"
             await self.handle_cmd_logs(chat_id, arg, default_view=default_view)
@@ -733,6 +896,21 @@ class AgyTelegramBot:
         default_kind: str = "cron",
     ) -> None:
         await cmd_handle_schedule(self, chat_id, arg, edit_message_id=edit_message_id, default_kind=default_kind)
+
+    async def handle_cmd_board(
+        self,
+        chat_id: int,
+        arg: str = "",
+        edit_message_id: Optional[int] = None,
+    ) -> None:
+        await cmd_handle_board(self, chat_id, arg, edit_message_id=edit_message_id)
+
+    async def handle_cmd_digest(
+        self,
+        chat_id: int,
+        arg: str = "",
+    ) -> None:
+        await cmd_handle_digest(self, chat_id, arg)
 
     async def handle_cmd_logs(
         self,
@@ -966,6 +1144,16 @@ class AgyTelegramBot:
                 f"Task: {call.content[:100]} | hop={effective_hop}",
                 trace_id=eff_trace_id,
             )
+            self.control_plane.record_event(
+                event_type="ipc",
+                source_project=active_proj,
+                target=target,
+                level="info",
+                title=f"IPC Dispatch (hop={effective_hop})",
+                summary=call.content[:180],
+                delivered=True,
+                metadata={"trace_id": eff_trace_id, "hop": effective_hop},
+            )
             card_text = format_pinned_accordion_card(
                 target_project=target,
                 source_project=active_proj,
@@ -1120,6 +1308,16 @@ class AgyTelegramBot:
                 "COMPLETE" if not is_error else "FAILED",
                 f"Status: {'SUCCESS' if not is_error else 'ERROR'} | Duration: {dur:.2f}s | Summary: {final_body[:120]}",
                 trace_id=eff_trace_id,
+            )
+            self.control_plane.record_event(
+                event_type="ipc",
+                source_project=target,
+                target=active_proj,
+                level="error" if is_error else "info",
+                title=f"IPC {'FAILED' if is_error else 'COMPLETE'} ({dur:.1f}s)",
+                summary=(error_reason if is_error else final_body)[:180],
+                delivered=not is_error,
+                metadata={"trace_id": eff_trace_id, "hop": effective_hop},
             )
             log_trace_span(
                 trace_id=eff_trace_id,
@@ -1477,11 +1675,19 @@ class AgyTelegramBot:
                         accumulated_text = event.response
                     break
 
-                if now - last_edit_time >= self.config.stream_throttle_seconds:
+                elapsed = now - start_time
+                base_throttle = self.config.stream_throttle_seconds
+                effective_throttle = (
+                    max(base_throttle, 4.0)
+                    if elapsed >= 90.0
+                    else (max(base_throttle, 2.5) if elapsed >= 30.0 else base_throttle)
+                )
+                backoff_until = self._chat_edit_backoff_until.get(chat_id, 0.0)
+                if now >= backoff_until and now - last_edit_time >= effective_throttle:
                     streaming_text = format_streaming_message(
                         tool_events=tool_events,
                         accumulated_text=accumulated_text,
-                        elapsed_seconds=now - start_time,
+                        elapsed_seconds=elapsed,
                         conversation_id=conv_id,
                         project_name=active_proj,
                     )
@@ -1494,6 +1700,12 @@ class AgyTelegramBot:
                         )
                         last_edited_content = streaming_text
                         last_edit_time = now
+
+            if getattr(bridge, "_is_stopped", False) and final_event is None:
+                turn_status = "CANCELLED"
+                turn_error = "Interrupted by /stop"
+                logger.info("Skipping final delivery for chat %s after user /stop interruption.", chat_id)
+                return
 
             turn_duration = time.time() - start_time
             if not total_duration:
@@ -1582,6 +1794,9 @@ class AgyTelegramBot:
                             joined_blocks = "\n\n".join(blocks)
                             clean_text = f"{clean_text}\n\n{joined_blocks}".strip() if clean_text else joined_blocks
 
+            # Extract [AGY_ACTIONS] before auto-export so actions stay as inline buttons
+            clean_text, action_items = extract_agy_action_blocks(clean_text)
+
             # 3. Auto-export long responses as standalone HTML document (respecting per-chat html_mode)
             effective_html_mode = self.session_manager.normalize_html_mode(
                 getattr(session, "html_mode", None) or getattr(self.config, "html_mode", "auto")
@@ -1590,25 +1805,31 @@ class AgyTelegramBot:
             auto_export_name = ""
             auto_export_title = ""
 
-            if effective_html_mode == "auto" and not agy_files and should_export_as_file(prompt, clean_text):
+            raw_html_doc = looks_like_raw_html_document(clean_text)
+            if effective_html_mode == "auto" and not agy_files and (should_export_as_file(prompt, clean_text) or raw_html_doc):
                 is_diff = bool(re.search(r"\bdiff\b", prompt.lower())) or "```diff" in clean_text or "diff --git" in clean_text or "--- a/" in clean_text
                 prefix = "diff" if is_diff else "report"
                 auto_export_name = f"{prefix}_{active_proj}_{int(time.time())}.html"
                 auto_export_title = f"{active_proj} {'Diff' if is_diff else 'Report'}"
 
-                auto_export_content = generate_standalone_html(
-                    title=auto_export_title,
-                    markdown_content=clean_text,
-                    metadata={
-                        "model": effective_model or self.config.default_model,
-                        "project": active_proj,
-                        "conversation_id": conv_id,
-                    },
-                )
-                clean_text = (
-                    f"📄 _Full {prefix} generated and attached below: `{auto_export_name}`_\n\n"
-                    + clean_text
-                )
+                meta = {
+                    "model": effective_model or self.config.default_model,
+                    "project": active_proj,
+                    "conversation_id": conv_id,
+                }
+                if raw_html_doc:
+                    auto_export_content = wrap_raw_html_for_mobile(
+                        title=auto_export_title,
+                        raw_html_content=clean_text,
+                        metadata=meta,
+                    )
+                else:
+                    auto_export_content = generate_standalone_html(
+                        title=auto_export_title,
+                        markdown_content=clean_text,
+                        metadata=meta,
+                    )
+                clean_text = build_auto_export_preview(clean_text, auto_export_name, prefix=prefix)
 
             # Check explicit agy_files and collect render errors (skipped only if html_mode == 'off')
             export_errors: List[str] = []
@@ -1623,6 +1844,7 @@ class AgyTelegramBot:
                             "project": active_proj,
                             "conversation_id": conv_id,
                         },
+                        lan_url_resolver=self._resolve_lan_media_url,
                     )
                     if html_data:
                         valid_exports.append((af, html_data))
@@ -1676,8 +1898,7 @@ class AgyTelegramBot:
                 elif effective_tts_mode in ("ondemand", "autogen", "script", "manual"):
                     voice_btn = build_voice_play_button(voice_id)
 
-            # 5. Extract [AGY_ACTIONS] suggested next steps from clean_text
-            clean_text, action_items = extract_agy_action_blocks(clean_text)
+            # 5. Build inline buttons for previously extracted [AGY_ACTIONS] / pending decisions
             actions_markup: Optional[Dict[str, Any]] = None
             if action_items:
                 session.pending_actions = [{"label": a.label, "action": a.action} for a in action_items]
@@ -1767,14 +1988,37 @@ class AgyTelegramBot:
                 return None
 
             # Send explicit [AGY_FILE] protocol exported documents
-            for af, html_data in valid_exports:
+            for idx, (af, html_data) in enumerate(valid_exports):
                 await self._safe_send_chat_action(chat_id, "upload_document")
-                doc_kb = _build_doc_reply_markup()
+                rows: List[List[Dict[str, str]]] = []
+                if af.is_media_preview and af.source_file_path:
+                    dl_id = f"dl_{chat_id}_{int(time.time())}_{idx}_{len(session.pending_file_downloads)}"
+                    src_name = af.source_filename or Path(af.source_file_path).name
+                    self.session_manager.record_file_download(
+                        chat_id=chat_id,
+                        dl_id=dl_id,
+                        file_path=af.source_file_path,
+                        filename=src_name,
+                    )
+                    short_name = src_name if len(src_name) <= 18 else (src_name[:15] + "...")
+                    rows.append([{"text": f"📥 Send {short_name} (/file)", "callback_data": f"dlfile:{dl_id}"}])
+                if voice_btn:
+                    rows.append([voice_btn])
+                doc_kb = {"inline_keyboard": rows} if rows else None
+
+                caption = f"📄 <b>{escape_html(af.title or af.filename)}</b>"
+                if af.is_media_preview:
+                    file_cmd_arg = af.source_rel_path or af.source_filename or ""
+                    caption += (
+                        "\n<i>Open HTML for same-LAN playback, or download directly via Telegram:</i>\n"
+                        f"<code>/file {escape_html(file_cmd_arg)}</code>"
+                    )
+
                 await self._safe_send_document(
                     chat_id=chat_id,
                     document_content=html_data,
                     filename=af.filename,
-                    caption=f"📄 <b>{escape_html(af.title or af.filename)}</b>",
+                    caption=caption,
                     reply_to_message_id=target_reply_id,
                     reply_markup=doc_kb,
                 )
@@ -1890,15 +2134,63 @@ class AgyTelegramBot:
                     q_task.add_done_callback(_on_queued_done)
 
     async def _execute_scheduled_task(self, task: ScheduledTask) -> None:
-        """Execute a scheduled cron or heartbeat task in an isolated ephemeral worker."""
+        """Execute a scheduled cron, heartbeat, or zero-token system digest task."""
         if not self.is_chat_authorized(task.chat_id):
             logger.warning("Skipping scheduled task %s for unauthorized chat %s", task.task_id, task.chat_id)
             return
 
+        start_ts = time.time()
+        if task.kind == "digest" or task.project == "__system__":
+            all_tasks = self.scheduler.list_tasks(chat_id=task.chat_id)
+            digest_data = self.control_plane.build_digest_data(window_hours=24.0, scheduled_tasks=all_tasks)
+            msg = format_digest_telegram_html(digest_data)
+            dur_ms = round((time.time() - start_ts) * 1000, 1)
+            self.control_plane.record_schedule_run(
+                task_id=task.task_id,
+                project="__system__",
+                kind="digest",
+                schedule=task.schedule,
+                started_at=start_ts,
+                duration_ms=dur_ms,
+                status="SUCCESS",
+                summary=f"{digest_data['counts']['total']} projects",
+                notified=True,
+            )
+            self.control_plane.record_event(
+                event_type="digest",
+                source_project="__system__",
+                target="user",
+                level="info",
+                title="Scheduled System Digest",
+                summary=f"{digest_data['counts']['total']} projects, {digest_data['counts']['runs_total']} runs",
+                delivered=True,
+            )
+            self.scheduler.mark_executed(task.task_id, status="SUCCESS")
+            for chunk in split_text_chunks(msg, chunk_size=4000):
+                await self._safe_send_message(chat_id=task.chat_id, text=chunk)
+            return
+
         session = self.session_manager.get_session(task.chat_id)
         proj_name = task.project or session.active_project or "default"
+        proj_rec = self.control_plane.get_project(proj_name)
+        if proj_rec and proj_rec.get("status") in ("paused", "stopped"):
+            logger.info("Skipping scheduled task %s because project '%s' is %s", task.task_id, proj_name, proj_rec["status"])
+            self.control_plane.record_schedule_run(
+                task_id=task.task_id,
+                project=proj_name,
+                kind=task.kind,
+                schedule=task.schedule,
+                started_at=start_ts,
+                duration_ms=0.0,
+                status="SKIPPED",
+                summary=f"Skipped because project status is {proj_rec['status']}",
+                notified=False,
+            )
+            self.scheduler.mark_executed(task.task_id, status="SKIPPED")
+            return
+
         proj_info = session.projects.get(proj_name, {})
-        target_path = proj_info.get("path") or self.config.agy_working_dir or os.getcwd()
+        target_path = proj_info.get("path") or (proj_rec.get("path") if proj_rec else None) or self.config.agy_working_dir or os.getcwd()
         target_perm = session.get_permission_preset(
             project_name=proj_name,
             default=getattr(self.config, "default_permission_preset", "auto"),
@@ -1932,7 +2224,6 @@ class AgyTelegramBot:
 
         trace_id = generate_trace_id()
         span_id = generate_span_id()
-        start_ts = time.time()
         accumulated = ""
         is_error = False
         err_msg = ""
@@ -1990,6 +2281,21 @@ class AgyTelegramBot:
             },
             trace_file=Path(getattr(self.config, "traces_file", "runtime/traces.jsonl")),
         )
+        run_summary = err_msg[:200] if is_error else (clean_text[:200] if not is_quiet else "HEARTBEAT_OK")
+        self.control_plane.record_schedule_run(
+            task_id=task.task_id,
+            project=proj_name,
+            kind=task.kind,
+            schedule=task.schedule,
+            started_at=start_ts,
+            duration_ms=dur_ms,
+            status=status_str,
+            summary=run_summary,
+            notified=not is_quiet,
+        )
+        if proj_rec is not None:
+            hb_state = "error" if is_error else ("ok" if is_quiet or task.kind == "heartbeat" else "ok")
+            self.control_plane.record_heartbeat(proj_name, state=hb_state, summary=run_summary)
         self.scheduler.mark_executed(task.task_id, status=status_str)
 
         if is_quiet:

@@ -12,6 +12,8 @@ if _repo_root not in sys.path:
     sys.path.insert(0, _repo_root)
 
 from gateway.agy_bridge import parse_permission_preset
+from gateway.board_renderer import format_digest_telegram_html, render_control_board_html
+from gateway.control_plane import install_project_bus_rule
 from gateway.dir_tree import generate_dir_tree_html, scan_directory_tree
 from gateway.file_renderers import render_file_to_html
 from gateway.message_formatter import (
@@ -23,6 +25,7 @@ from gateway.message_formatter import (
 )
 from gateway.ui_keyboards import (
     build_artifacts_keyboard,
+    build_board_keyboard,
     build_busy_mode_keyboard,
     build_effort_keyboard,
     build_help_keyboard,
@@ -66,6 +69,8 @@ async def handle_cmd_help(bot: Any, chat_id: int, edit_message_id: Optional[int]
         "• <code>/html</code> — Configure automatic HTML attachment mode\n"
         "• <code>/busy</code> — Set busy input policy (<code>steer</code> | <code>queue</code> | <code>clear</code>)\n"
         "• <code>/schedule</code> / <code>/heartbeat</code> — Manage recurring cron &amp; heartbeat tasks\n"
+        "• <code>/board</code> — Control board, project lifecycle &amp; bus rule installer\n"
+        "• <code>/digest</code> — System-wide summary report &amp; scheduled daily digest\n"
         "• <code>/logs</code> / <code>/traces</code> — Inspect recent error logs &amp; structured execution traces\n"
         "• <code>/steer &lt;text&gt;</code> — Steer/guide currently running agy prompt\n"
         "• <code>/stop</code> — Interrupt currently executing agy prompt\n"
@@ -86,7 +91,7 @@ async def handle_cmd_help(bot: Any, chat_id: int, edit_message_id: Optional[int]
 
 
 async def handle_cmd_new(bot: Any, chat_id: int, arg: str) -> None:
-    """Create a new project workspace (/new <name> <path>) or open if exists."""
+    """Create a new project workspace (/new [--init] <name> <path>) or open if exists."""
     if bot.session_manager.is_busy(chat_id):
         await bot._safe_send_message(
             chat_id=chat_id,
@@ -94,13 +99,25 @@ async def handle_cmd_new(bot: Any, chat_id: int, arg: str) -> None:
         )
         return
 
-    parts = arg.split(maxsplit=1) if arg else []
+    raw_tokens = (arg or "").split()
+    init_rule = False
+    clean_tokens: List[str] = []
+    for tok in raw_tokens:
+        if tok in ("--init", "-i"):
+            init_rule = True
+        else:
+            clean_tokens.append(tok)
+
+    parts = [clean_tokens[0], " ".join(clean_tokens[1:])] if len(clean_tokens) >= 2 else clean_tokens
     session = bot.session_manager.get_session(chat_id)
 
     if len(parts) == 0:
         await bot._safe_send_message(
             chat_id=chat_id,
-            text="⚠️ Usage: <code>/new &lt;name&gt; &lt;path&gt;</code>\nCreate and switch to a new project workspace.",
+            text=(
+                "⚠️ Usage: <code>/new [--init] &lt;name&gt; &lt;path&gt;</code>\n"
+                "Create and switch to a new project workspace."
+            ),
         )
         return
 
@@ -116,6 +133,22 @@ async def handle_cmd_new(bot: Any, chat_id: int, arg: str) -> None:
             if not p_obj.exists():
                 p_obj.mkdir(parents=True, exist_ok=True)
                 path_note = " <i>(Directory created)</i>"
+        if hasattr(bot, "control_plane"):
+            bot.control_plane.register_project(
+                name=name,
+                path=path_val,
+                chat_id=chat_id,
+                max_schedules=getattr(bot.config, "bus_max_schedules_per_project", 5),
+                min_interval_seconds=getattr(bot.config, "bus_min_schedule_interval", 300),
+                rate_limit_per_hour=getattr(bot.config, "bus_rate_limit_per_hour", 20),
+            )
+        rule_note = ""
+        if init_rule and path_val:
+            fallback_cli = str((Path(_repo_root) / "agy-bus").resolve())
+            install_project_bus_rule(name, path_val, fallback_cli_path=fallback_cli)
+            if hasattr(bot, "control_plane"):
+                bot.control_plane.mark_rule_installed(name, True)
+            rule_note = "\n• <b>Bus Rule:</b> <code>.agents/rules/agy-bus.md</code> installed"
         conv_id = session.conversation_id
         conv_text = f"<code>{escape_html(conv_id[:8])}...</code>" if conv_id else "<i>(New session)</i>"
         await bot._safe_send_message(
@@ -123,7 +156,7 @@ async def handle_cmd_new(bot: Any, chat_id: int, arg: str) -> None:
             text=(
                 f"📂 Project <b>{escape_html(name)}</b> already exists. Switched to it!\n"
                 f"• <b>Path:</b> <code>{escape_html(path_val)}</code>{path_note}\n"
-                f"• <b>Conversation:</b> {conv_text}"
+                f"• <b>Conversation:</b> {conv_text}{rule_note}"
             ),
         )
         return
@@ -142,6 +175,22 @@ async def handle_cmd_new(bot: Any, chat_id: int, arg: str) -> None:
     target_path_obj.mkdir(parents=True, exist_ok=True)
     target_path = str(target_path_obj)
     bot.session_manager.create_project(chat_id, name, target_path)
+    if hasattr(bot, "control_plane"):
+        bot.control_plane.register_project(
+            name=name,
+            path=target_path,
+            chat_id=chat_id,
+            max_schedules=getattr(bot.config, "bus_max_schedules_per_project", 5),
+            min_interval_seconds=getattr(bot.config, "bus_min_schedule_interval", 300),
+            rate_limit_per_hour=getattr(bot.config, "bus_rate_limit_per_hour", 20),
+        )
+    rule_note = ""
+    if init_rule:
+        fallback_cli = str((Path(_repo_root) / "agy-bus").resolve())
+        install_project_bus_rule(name, target_path, fallback_cli_path=fallback_cli)
+        if hasattr(bot, "control_plane"):
+            bot.control_plane.mark_rule_installed(name, True)
+        rule_note = "\n• <b>Bus Rule:</b> <code>.agents/rules/agy-bus.md</code> installed"
     asyncio.create_task(bot.update_pinned_banner(chat_id))
 
     dir_status = " <i>(Existing directory)</i>" if dir_existed else " <i>(Directory created)</i>"
@@ -151,7 +200,7 @@ async def handle_cmd_new(bot: Any, chat_id: int, arg: str) -> None:
             f"✨ <b>Project created and activated!</b>\n"
             f"• <b>Project:</b> <code>{escape_html(name)}</code>\n"
             f"• <b>Path:</b> <code>{escape_html(target_path)}</code>{dir_status}\n"
-            f"• <b>Conversation:</b> <i>(New session)</i>"
+            f"• <b>Conversation:</b> <i>(New session)</i>{rule_note}"
         ),
     )
 
@@ -1495,6 +1544,19 @@ async def handle_callback_query(bot: Any, callback_query: Dict[str, Any]) -> Non
         await handle_cmd_voice(bot, chat_id, arg=tts_mode_val, edit_message_id=message_id)
         await bot._safe_answer_callback_query(cq_id, text=f"Voice mode: {tts_mode_val}")
 
+    elif data.startswith("dlfile:"):
+        dl_id = data[7:].strip()
+        dl_info = session.pending_file_downloads.get(dl_id)
+        if dl_info and dl_info.get("path"):
+            await bot._safe_answer_callback_query(cq_id, text="📤 Sending original file...")
+            await handle_cmd_file(bot, chat_id, arg=dl_info["path"], reply_to_id=message_id)
+        else:
+            await bot._safe_answer_callback_query(
+                cq_id,
+                text="⚠️ File link expired — run /file <path>",
+                show_alert=True,
+            )
+
     elif data.startswith("voice:"):
         voice_id = data[6:].strip()
         voice_info = session.pending_voice_data.get(voice_id)
@@ -1592,6 +1654,46 @@ async def handle_callback_query(bot: Any, callback_query: Dict[str, Any]) -> Non
         await bot._safe_answer_callback_query(cq_id, text="Schedules refreshed")
         await handle_cmd_schedule(bot, chat_id, edit_message_id=message_id)
 
+    elif data == "board:refresh":
+        await bot._safe_answer_callback_query(cq_id, text="Board refreshed")
+        await handle_cmd_board(bot, chat_id, edit_message_id=message_id)
+
+    elif data == "board:digest":
+        await bot._safe_answer_callback_query(cq_id, text="Generating digest")
+        await handle_cmd_digest(bot, chat_id)
+
+    elif data == "board:init_all":
+        await bot._safe_answer_callback_query(cq_id, text="Installing agy-bus rules")
+        await handle_cmd_board(bot, chat_id, arg="init all")
+
+    elif data.startswith("board:toggle:") and hasattr(bot, "control_plane"):
+        pname = data[len("board:toggle:"):].strip()
+        proj = bot.control_plane.get_project(pname)
+        if proj:
+            new_status = "paused" if proj["status"] == "active" else "active"
+            bot.control_plane.set_project_status(pname, new_status)
+            await bot._safe_answer_callback_query(cq_id, text=f"{pname} -> {new_status}")
+            await handle_cmd_board(bot, chat_id, edit_message_id=message_id)
+        else:
+            await bot._safe_answer_callback_query(cq_id, text="Project not found", show_alert=True)
+
+    elif data.startswith("board:pause:") and hasattr(bot, "control_plane"):
+        pname = data[len("board:pause:"):].strip()
+        proj = bot.control_plane.set_project_status(pname, "paused")
+        if proj:
+            await bot._safe_answer_callback_query(cq_id, text=f"Paused {pname}")
+            await bot._safe_send_message(
+                chat_id=chat_id,
+                text=f"⏸️ Project <code>{escape_html(pname)}</code> paused.",
+            )
+        else:
+            await bot._safe_answer_callback_query(cq_id, text="Project not found", show_alert=True)
+
+    elif data.startswith("board:open:"):
+        pname = data[len("board:open:"):].strip()
+        await bot._safe_answer_callback_query(cq_id, text=f"Switching to {pname}")
+        await handle_cmd_open(bot, chat_id, pname)
+
     elif data.startswith("sched:toggle:") and hasattr(bot, "scheduler"):
         tid = data[len("sched:toggle:"):].strip()
         task = bot.scheduler.get_task(tid, chat_id=chat_id)
@@ -1663,6 +1765,288 @@ async def handle_callback_query(bot: Any, callback_query: Dict[str, Any]) -> Non
 
     else:
         await bot._safe_answer_callback_query(cq_id)
+
+
+async def handle_cmd_board(
+    bot: Any,
+    chat_id: int,
+    arg: str = "",
+    edit_message_id: Optional[int] = None,
+) -> None:
+    """Manage Control Plane projects, install agy-bus rules, and export mobile HTML Control Board."""
+    if not hasattr(bot, "control_plane"):
+        await bot._safe_send_message(chat_id=chat_id, text="⚠️ Control plane is not initialized.")
+        return
+
+    session = bot.session_manager.get_session(chat_id)
+    bot.control_plane.sync_from_session(
+        chat_id=chat_id,
+        projects=session.projects,
+        default_max_schedules=getattr(bot.config, "bus_max_schedules_per_project", 5),
+        default_min_interval=getattr(bot.config, "bus_min_schedule_interval", 300),
+        default_rate_limit=getattr(bot.config, "bus_rate_limit_per_hour", 20),
+    )
+
+    cleaned = (arg or "").strip()
+    parts = cleaned.split(None, 1) if cleaned else []
+    subcmd = parts[0].lower() if parts else "show"
+    rest = parts[1].strip() if len(parts) > 1 else ""
+
+    if subcmd in ("pause", "stop", "resume"):
+        if not rest:
+            await bot._safe_send_message(
+                chat_id=chat_id,
+                text=f"⚠️ Usage: <code>/board {escape_html(subcmd)} &lt;project_name&gt;</code>",
+            )
+            return
+        target_status = {"pause": "paused", "stop": "stopped", "resume": "active"}[subcmd]
+        updated = bot.control_plane.set_project_status(rest, target_status)
+        if updated is None:
+            await bot._safe_send_message(
+                chat_id=chat_id,
+                text=f"⚠️ Project <code>{escape_html(rest)}</code> not found in Control Plane.",
+            )
+            return
+        extra = ""
+        if target_status == "stopped" and hasattr(bot, "scheduler"):
+            disabled_cnt = bot.scheduler.set_project_tasks_enabled(rest, enabled=False)
+            if disabled_cnt:
+                extra = f"\n• Disabled {disabled_cnt} scheduled task(s)."
+        icon = {"active": "🟢", "paused": "⏸️", "stopped": "🛑"}[target_status]
+        await bot._safe_send_message(
+            chat_id=chat_id,
+            text=f"{icon} Project <code>{escape_html(rest)}</code> is now <b>{target_status}</b>.{extra}",
+        )
+        return
+
+    if subcmd == "role":
+        role_parts = rest.split(None, 1) if rest else []
+        if len(role_parts) < 2:
+            await bot._safe_send_message(
+                chat_id=chat_id,
+                text="⚠️ Usage: <code>/board role &lt;project_name&gt; &lt;role description&gt;</code>",
+            )
+            return
+        pname, role_txt = role_parts[0].strip(), role_parts[1].strip()
+        updated = bot.control_plane.set_project_role(pname, role_txt)
+        if updated is None:
+            await bot._safe_send_message(
+                chat_id=chat_id,
+                text=f"⚠️ Project <code>{escape_html(pname)}</code> not found in Control Plane.",
+            )
+            return
+        await bot._safe_send_message(
+            chat_id=chat_id,
+            text=f"🏷️ Updated role for <code>{escape_html(pname)}</code>: {escape_html(role_txt)}",
+        )
+        return
+
+    if subcmd == "init":
+        target = rest or (session.active_project or "")
+        if not target:
+            await bot._safe_send_message(
+                chat_id=chat_id,
+                text="⚠️ Usage: <code>/board init &lt;project_name|all&gt;</code>",
+            )
+            return
+        projects = bot.control_plane.list_projects()
+        if target.lower() == "all":
+            targets = projects
+        else:
+            proj = bot.control_plane.get_project(target)
+            if proj is None:
+                await bot._safe_send_message(
+                    chat_id=chat_id,
+                    text=f"⚠️ Project <code>{escape_html(target)}</code> not found in Control Plane.",
+                )
+                return
+            targets = [proj]
+
+        fallback_cli = str((Path(_repo_root) / "agy-bus").resolve())
+        installed_lines: List[str] = []
+        for p in targets:
+            ppath = Path(p["path"])
+            if not ppath.is_dir():
+                installed_lines.append(f"• ⚠️ <code>{escape_html(p['name'])}</code>: directory missing ({escape_html(p['path'])})")
+                continue
+            rule_path = install_project_bus_rule(p["name"], ppath, fallback_cli_path=fallback_cli)
+            bot.control_plane.mark_rule_installed(p["name"], True)
+            installed_lines.append(f"• ✅ <code>{escape_html(p['name'])}</code> → <code>{escape_html(str(rule_path))}</code>")
+
+        await bot._safe_send_message(
+            chat_id=chat_id,
+            text="🧩 <b>agy-bus Rule Installation</b>\n\n" + "\n".join(installed_lines),
+        )
+        return
+
+    if subcmd != "show":
+        await bot._safe_send_message(
+            chat_id=chat_id,
+            text=(
+                "🎛️ <b>Control Board Usage:</b>\n"
+                "• <code>/board</code> — Show summary &amp; export HTML Control Board\n"
+                "• <code>/board pause &lt;project&gt;</code> / <code>resume</code> / <code>stop</code>\n"
+                "• <code>/board role &lt;project&gt; &lt;description&gt;</code>\n"
+                "• <code>/board init &lt;project|all&gt;</code> — Install <code>.agents/rules/agy-bus.md</code>"
+            ),
+        )
+        return
+
+    projects = bot.control_plane.list_projects()
+    tasks = bot.scheduler.list_tasks(chat_id=chat_id) if hasattr(bot, "scheduler") else []
+    runs = bot.control_plane.list_schedule_runs(limit=30)
+    events = bot.control_plane.list_events(limit=40)
+
+    active_cnt = sum(1 for p in projects if p["status"] == "active")
+    paused_cnt = sum(1 for p in projects if p["status"] == "paused")
+    stopped_cnt = sum(1 for p in projects if p["status"] == "stopped")
+    lines = [
+        f"🎛️ <b>Control Board ({len(projects)} Projects)</b>",
+        f"• <b>Lifecycle:</b> 🟢 {active_cnt} active · ⏸️ {paused_cnt} paused · 🛑 {stopped_cnt} stopped",
+        f"• <b>Schedules:</b> {len(tasks)} configured",
+    ]
+    for p in projects[:10]:
+        icon = "🟢" if p["status"] == "active" else ("⏸️" if p["status"] == "paused" else "🛑")
+        summary = (p.get("last_summary") or "").strip()[:60]
+        sum_txt = f" — {escape_html(summary)}" if summary else ""
+        lines.append(
+            f"{icon} <b>{escape_html(p['name'])}</b> "
+            f"[<code>{escape_html(p['comm_mode'])}</code> | <code>{escape_html(p['last_state'])}</code>]{sum_txt}"
+        )
+    if len(projects) > 10:
+        lines.append(f"<i>...and {len(projects) - 10} more in the attached HTML board.</i>")
+
+    summary_text = "\n".join(lines)
+    markup = build_board_keyboard(projects)
+
+    if edit_message_id:
+        await bot._safe_edit_message_text(
+            chat_id=chat_id,
+            message_id=edit_message_id,
+            text=summary_text,
+            reply_markup=markup,
+        )
+        return
+
+    await bot._safe_send_message(chat_id=chat_id, text=summary_text, reply_markup=markup)
+
+    html_doc = render_control_board_html(projects, tasks, runs, events)
+    runtime_dir = getattr(bot, "_runtime_dir", Path("runtime"))
+    artifacts_dir = Path(runtime_dir) / "artifacts"
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    board_path = artifacts_dir / "control_board.html"
+    board_path.write_text(html_doc, encoding="utf-8")
+
+    try:
+        await bot.client.send_document(
+            chat_id=chat_id,
+            file_bytes=html_doc.encode("utf-8"),
+            filename="control_board.html",
+            caption="🎛️ Interactive Mobile Control Board (1-tap copy commands)",
+        )
+    except Exception as e:
+        logger.warning("Failed sending control_board.html document: %s", e)
+
+
+async def handle_cmd_digest(bot: Any, chat_id: int, arg: str = "") -> None:
+    """Generate an on-demand zero-token System Digest or configure recurring digest schedules."""
+    if not hasattr(bot, "control_plane"):
+        await bot._safe_send_message(chat_id=chat_id, text="⚠️ Control plane is not initialized.")
+        return
+
+    session = bot.session_manager.get_session(chat_id)
+    bot.control_plane.sync_from_session(
+        chat_id=chat_id,
+        projects=session.projects,
+        default_max_schedules=getattr(bot.config, "bus_max_schedules_per_project", 5),
+        default_min_interval=getattr(bot.config, "bus_min_schedule_interval", 300),
+        default_rate_limit=getattr(bot.config, "bus_rate_limit_per_hour", 20),
+    )
+
+    cleaned = (arg or "").strip()
+    parts = cleaned.split(None, 1) if cleaned else []
+    subcmd = parts[0].lower() if parts else ""
+    rest = parts[1].strip() if len(parts) > 1 else ""
+
+    if subcmd == "schedule":
+        if not hasattr(bot, "scheduler"):
+            await bot._safe_send_message(chat_id=chat_id, text="⚠️ Task scheduler is not enabled.")
+            return
+        if not rest:
+            await bot._safe_send_message(
+                chat_id=chat_id,
+                text="⚠️ Usage: <code>/digest schedule &lt;cron_or_interval&gt;</code> (e.g. <code>/digest schedule 0 9 * * *</code>)",
+            )
+            return
+        # Remove previous system digest schedule(s) for this chat before adding the new one
+        for t in list(bot.scheduler.list_tasks(chat_id=chat_id)):
+            if t.kind == "digest" or t.project == "__system__":
+                bot.scheduler.remove_task(t.task_id, chat_id=chat_id)
+        try:
+            task = bot.scheduler.add_task(
+                chat_id=chat_id,
+                project="__system__",
+                schedule=rest,
+                prompt="System-wide zero-token digest report",
+                kind="digest",
+            )
+            await bot._safe_send_message(
+                chat_id=chat_id,
+                text=(
+                    f"📋 <b>System Digest scheduled!</b>\n"
+                    f"• <b>Task ID:</b> <code>{escape_html(task.task_id)}</code>\n"
+                    f"• <b>Schedule:</b> <code>{escape_html(task.schedule)}</code>\n"
+                    f"• <b>Mode:</b> Zero-token DB aggregation"
+                ),
+            )
+        except ValueError as e:
+            await bot._safe_send_message(chat_id=chat_id, text=f"⚠️ Invalid schedule: {escape_html(str(e))}")
+        return
+
+    if subcmd == "off":
+        removed = 0
+        if hasattr(bot, "scheduler"):
+            for t in list(bot.scheduler.list_tasks(chat_id=chat_id)):
+                if t.kind == "digest" or t.project == "__system__":
+                    if bot.scheduler.remove_task(t.task_id, chat_id=chat_id):
+                        removed += 1
+        await bot._safe_send_message(
+            chat_id=chat_id,
+            text=f"🛑 Disabled and removed {removed} system digest schedule(s).",
+        )
+        return
+
+    window_hours = 24.0
+    if cleaned:
+        try:
+            raw_num = cleaned.rstrip("hH")
+            window_hours = max(0.5, min(720.0, float(raw_num)))
+        except ValueError:
+            await bot._safe_send_message(
+                chat_id=chat_id,
+                text=(
+                    "📋 <b>Digest Usage:</b>\n"
+                    "• <code>/digest</code> — Last 24h system summary\n"
+                    "• <code>/digest 12h</code> — Custom trailing window\n"
+                    "• <code>/digest schedule 0 9 * * *</code> — Schedule recurring digest\n"
+                    "• <code>/digest off</code> — Remove recurring digest schedule"
+                ),
+            )
+            return
+
+    tasks = bot.scheduler.list_tasks(chat_id=chat_id) if hasattr(bot, "scheduler") else []
+    digest_data = bot.control_plane.build_digest_data(window_hours=window_hours, scheduled_tasks=tasks)
+    msg = format_digest_telegram_html(digest_data)
+    bot.control_plane.record_event(
+        event_type="digest",
+        source_project="__system__",
+        target="user",
+        level="info",
+        title=f"System Digest ({window_hours:g}h)",
+        summary=f"{digest_data['counts']['total']} projects, {digest_data['counts']['runs_total']} runs",
+        delivered=True,
+    )
+    await bot._safe_send_message(chat_id=chat_id, text=msg)
 
 
 if __name__ == "__main__":

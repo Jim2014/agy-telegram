@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from gateway.lan_media import guess_media_mime_type
+
 logger = logging.getLogger(__name__)
 
 # Only retry transient transport errors on idempotent Telegram API calls
@@ -24,6 +26,14 @@ _RETRYABLE_IDEMPOTENT_METHODS = frozenset({
     "getFile",
 })
 _TRANSIENT_RETRY_DELAY_SECONDS = 0.3
+_NON_BLOCKING_STREAM_METHODS = frozenset({
+    "editMessageText",
+    "editMessageReplyMarkup",
+    "sendChatAction",
+    "setMessageReaction",
+})
+_MAX_INLINE_429_SLEEP_SECONDS = 5.0
+_MAX_CRITICAL_429_SLEEP_SECONDS = 30.0
 
 
 def format_exception_brief(exc: BaseException) -> str:
@@ -35,9 +45,10 @@ def format_exception_brief(exc: BaseException) -> str:
 class TelegramAPIError(Exception):
     """Exception raised when Telegram API returns an error."""
 
-    def __init__(self, error_code: int, description: str) -> None:
+    def __init__(self, error_code: int, description: str, retry_after: Optional[float] = None) -> None:
         self.error_code = error_code
         self.description = description
+        self.retry_after = retry_after
         super().__init__(f"Telegram API Error {error_code}: {description}")
 
 
@@ -96,17 +107,23 @@ class TelegramClient:
             err_code = data.get("error_code", resp.status_code if resp is not None else 500)
             desc = data.get("description", "Unknown error")
 
-            # Handle rate limits
+            # Handle rate limits without stalling non-blocking streaming updates for minutes
             if err_code == 429:
                 params = data.get("parameters", {})
-                retry_after = params.get("retry_after", 1)
-                logger.warning("Telegram rate limit hit (429). Retry after %ds", retry_after)
-                await asyncio.sleep(retry_after)
-                # Retry once
-                resp = await client.post(url, **kwargs)
-                data = resp.json()
-                if data.get("ok"):
-                    return data.get("result", {})
+                try:
+                    retry_after = max(0.0, float(params.get("retry_after", 1) or 1))
+                except (TypeError, ValueError):
+                    retry_after = 1.0
+                logger.warning("Telegram rate limit hit (429) on %s. Retry after %.0fs", method, retry_after)
+                if method in _NON_BLOCKING_STREAM_METHODS and retry_after > _MAX_INLINE_429_SLEEP_SECONDS:
+                    raise TelegramAPIError(err_code, desc, retry_after=retry_after)
+                if retry_after <= _MAX_CRITICAL_429_SLEEP_SECONDS:
+                    await asyncio.sleep(retry_after)
+                    resp = await client.post(url, **kwargs)
+                    data = resp.json()
+                    if data.get("ok"):
+                        return data.get("result", {})
+                raise TelegramAPIError(err_code, desc, retry_after=retry_after)
 
             raise TelegramAPIError(err_code, desc)
 
@@ -331,13 +348,7 @@ class TelegramClient:
         if reply_markup:
             data["reply_markup"] = json.dumps(reply_markup)
 
-        mime_type = "text/html"
-        if filename.endswith(".diff") or filename.endswith(".patch"):
-            mime_type = "text/x-diff"
-        elif filename.endswith(".json"):
-            mime_type = "application/json"
-        elif filename.endswith(".txt") or filename.endswith(".md"):
-            mime_type = "text/plain"
+        mime_type = guess_media_mime_type(filename)
 
         files = {"document": (filename, file_bytes, mime_type)}
 

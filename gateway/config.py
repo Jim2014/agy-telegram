@@ -30,12 +30,12 @@ DEFAULT_SYSTEM_PROMPT = """You are interacting with a user via the agy-telegram 
    - The gateway automatically converts your Markdown into Telegram HTML format.
    - Keep answers concise, clear, and easy to read on mobile devices.
 
-2. **Long / Complex Responses (Direct Standalone HTML Document Generation)**:
-   - When your output is long or complex (such as large git diffs/patches, test & coverage reports, build/execution logs, multi-file code modification summaries, extensive implementations, detailed analysis reports, or large data tables), **DO NOT** paste the full content into the plain text message and **DO NOT** use Markdown as the document export format.
+2. **Long / Complex Responses (Standalone HTML File Creation)**:
+   - When your output is long or complex (such as large git diffs/patches, test & coverage reports, build/execution logs, multi-file code modification summaries, extensive implementations, detailed analysis reports, or large data tables), **DO NOT** paste the full report or raw HTML into your Telegram chat reply and **DO NOT** use Markdown as the document export format.
    - Instead:
-     1. Directly generate a standalone, single-page, mobile-friendly HTML document (with complete embedded `<style>`, responsive viewport `<meta name="viewport" content="width=device-width, initial-scale=1.0">`, clean typography, dark/light theme support, touch-scrollable `<pre>` and `<table>`, diff coloring, etc.). You can either write it directly as an `.html` file in the workspace using tools or provide the complete HTML directly in `[AGY_FILE]`.
-     2. Provide a concise summary or preview in the text response with a note (e.g. "📄 Full details attached in the HTML report below").
-     3. Export and send the HTML document using the `[AGY_FILE]` protocol block. The gateway will directly send this HTML file without Markdown conversion.
+     1. Write a standalone, single-page, mobile-friendly HTML document (with complete embedded `<style>`, responsive viewport `<meta name="viewport" content="width=device-width, initial-scale=1.0">`, clean typography, dark/light theme support, touch-scrollable `<pre>` and `<table>`, diff coloring, etc.) **directly to a file in the workspace** (for example `runtime/artifacts/report.html`) using your file-writing tool.
+     2. Put ONLY a concise executive summary in the Telegram chat message with a brief note (e.g. "📄 Full details attached in the HTML report below").
+     3. Reference that file path in an `[AGY_FILE]` block so the gateway sends the HTML file without bloated inline streaming or Markdown conversion.
 
 3. **`[AGY_FILE]` Protocol Specification**:
    To export a document, output an explicit block enclosed by `[AGY_FILE]` and `[END_AGY_FILE]` tags (each must be on its own standalone line):
@@ -44,7 +44,7 @@ DEFAULT_SYSTEM_PROMPT = """You are interacting with a user via the agy-telegram 
    filename: <descriptive_filename.html>
    title: <Document Title>
    ---
-   <Direct Standalone HTML Content, or Workspace HTML File Path>
+   <Workspace HTML File Path (Preferred), or Small Raw HTML (< 4 KB fallback)>
    [END_AGY_FILE]
 
    **Protocol Rules:**
@@ -52,8 +52,8 @@ DEFAULT_SYSTEM_PROMPT = """You are interacting with a user via the agy-telegram 
      - `filename`: (Optional) Desired filename ending in `.html` (default: `report.html`).
      - `title`: (Optional) Human-readable title for the document header (default: `agy Response`).
    - **Content Modes** (after `---` separator):
-     (a) **Workspace File Path**: Relative or absolute path to an `.html` file generated in the workspace (e.g. `runtime/artifacts/diff_report.html` or `report.html`). The gateway will directly read and send this HTML file.
-     (b) **Raw HTML**: Complete standalone `<!DOCTYPE html>...</html>` or HTML content. The gateway will directly send it as the document file without intermediate Markdown conversion.
+     (a) **File Path (Preferred):** Relative or absolute path to a file created in the workspace (e.g. `runtime/artifacts/diff_report.html` for HTML reports, or `.mp4` / `.png` / `.glb` for media outputs). HTML files are delivered directly; non-HTML media/binary files are automatically rendered into a mobile HTML preview card with same-LAN streaming/preview plus a `/file` Telegram download button. When writing your own `.html` report, you can also link relative workspace files like `<video controls src="output.mp4">` or `<a href="model.glb">` and the gateway will rewrite them for LAN playback + add a `/file` footer.
+     (b) **Raw HTML (Small Fallback Only):** Complete standalone `<!DOCTYPE html>...</html>` content, used ONLY when read-only/plan permissions prevent writing a file on disk or the HTML is under 4 KB. Never stream massive inline HTML directly into chat.
    - **Multiple Files**: You can include multiple `[AGY_FILE]...[END_AGY_FILE]` blocks in a single response to send multiple documents.
    - **Mobile-First Design**: All HTML exports are viewed primarily on mobile phones (360px~430px+ width). Ensure code blocks (`pre`) and tables (`table`) do not overflow horizontally and can scroll smoothly on touch screens.
 
@@ -94,6 +94,7 @@ DEFAULT_SYSTEM_PROMPT = """You are interacting with a user via the agy-telegram 
 
 COMPACT_TURN_REMINDER = (
     '[AGY_PROTOCOL_REMINDER: Match ONLY the user\'s latest prompt language (English/Chinese). '
+    'For long or HTML reports, write a standalone .html file to disk and pass ONLY its file path inside [AGY_FILE] (never dump large raw HTML inline). '
     'Use [AGY_FILE], [AGY_ACTIONS], and [AGY_IPC to="<proj>"] blocks when needed. '
     'Always conclude with [AGY_VOICE lang="en|zh"]...[END_AGY_VOICE] in natural spoken prose without paths, code syntax, or markdown.]'
 )
@@ -126,6 +127,12 @@ class Config:
     traces_file: str = "runtime/traces.jsonl"
     schedules_file: str = "runtime/schedules.json"
     scheduler_enabled: bool = True
+    control_plane_db: str = "runtime/control_plane.db"
+    bus_enabled: bool = True
+    bus_socket_path: str = "runtime/bus.sock"
+    bus_min_schedule_interval: int = 300
+    bus_max_schedules_per_project: int = 5
+    bus_rate_limit_per_hour: int = 20
     stream_throttle_seconds: float = 1.0
     agy_timeout_seconds: int = 300
     log_level: str = "INFO"
@@ -139,6 +146,13 @@ class Config:
     tts_voice_en: str = "en-US-JennyNeural"
     whisper_model_size: str = "base"
     html_mode: str = "auto"  # "auto" | "explicit" | "off"
+    lan_media_enabled: bool = False
+    lan_media_port: int = 8766
+    lan_media_bind: str = "0.0.0.0"
+    lan_media_public_host: str = ""
+    lan_media_store_file: str = "runtime/lan_media_tokens.json"
+    lan_file_base_url: str = ""
+    lan_file_root_dir: str = ""
 
     @classmethod
     def load(cls, env_path: str | Path | None = None) -> Config:
@@ -194,6 +208,21 @@ class Config:
         traces_file = os.getenv("TRACES_FILE", "runtime/traces.jsonl").strip() or "runtime/traces.jsonl"
         schedules_file = os.getenv("SCHEDULES_FILE", "runtime/schedules.json").strip() or "runtime/schedules.json"
         scheduler_enabled = os.getenv("SCHEDULER_ENABLED", "true").strip().lower() in ("true", "1", "yes")
+        control_plane_db = os.getenv("CONTROL_PLANE_DB", "runtime/control_plane.db").strip() or "runtime/control_plane.db"
+        bus_enabled = os.getenv("BUS_ENABLED", "true").strip().lower() in ("true", "1", "yes")
+        bus_socket_path = os.getenv("BUS_SOCKET_PATH", "runtime/bus.sock").strip() or "runtime/bus.sock"
+        try:
+            bus_min_schedule_interval = max(60, int(os.getenv("BUS_MIN_SCHEDULE_INTERVAL", "300")))
+        except ValueError:
+            bus_min_schedule_interval = 300
+        try:
+            bus_max_schedules_per_project = max(1, int(os.getenv("BUS_MAX_SCHEDULES_PER_PROJECT", "5")))
+        except ValueError:
+            bus_max_schedules_per_project = 5
+        try:
+            bus_rate_limit_per_hour = max(1, int(os.getenv("BUS_RATE_LIMIT_PER_HOUR", "20")))
+        except ValueError:
+            bus_rate_limit_per_hour = 20
 
         try:
             stream_throttle = float(os.getenv("STREAM_THROTTLE_SECONDS", "1.0"))
@@ -249,6 +278,21 @@ class Config:
         else:
             html_mode = "auto"
 
+        # Opt-in same-network LAN media preview server for HTML <video>/<img>/<audio> playback
+        lan_media_enabled = os.getenv("LAN_MEDIA_ENABLED", "false").strip().lower() in ("true", "1", "yes")
+        try:
+            lan_media_port = max(0, int(os.getenv("LAN_MEDIA_PORT", "8766")))
+        except ValueError:
+            lan_media_port = 8766
+        lan_media_bind = os.getenv("LAN_MEDIA_BIND", "0.0.0.0").strip() or "0.0.0.0"
+        lan_media_public_host = os.getenv("LAN_MEDIA_PUBLIC_HOST", "").strip()
+        lan_media_store_file = (
+            os.getenv("LAN_MEDIA_STORE_FILE", "runtime/lan_media_tokens.json").strip()
+            or "runtime/lan_media_tokens.json"
+        )
+        lan_file_base_url = os.getenv("LAN_FILE_BASE_URL", "").strip().rstrip("/")
+        lan_file_root_dir = os.getenv("LAN_FILE_ROOT_DIR", "").strip()
+
         return cls(
             bot_token=bot_token,
             allowed_chat_ids=allowed_chat_ids,
@@ -265,6 +309,12 @@ class Config:
             traces_file=traces_file,
             schedules_file=schedules_file,
             scheduler_enabled=scheduler_enabled,
+            control_plane_db=control_plane_db,
+            bus_enabled=bus_enabled,
+            bus_socket_path=bus_socket_path,
+            bus_min_schedule_interval=bus_min_schedule_interval,
+            bus_max_schedules_per_project=bus_max_schedules_per_project,
+            bus_rate_limit_per_hour=bus_rate_limit_per_hour,
             stream_throttle_seconds=stream_throttle,
             agy_timeout_seconds=agy_timeout,
             log_level=log_level,
@@ -278,6 +328,13 @@ class Config:
             tts_voice_en=tts_voice_en,
             whisper_model_size=whisper_model_size,
             html_mode=html_mode,
+            lan_media_enabled=lan_media_enabled,
+            lan_media_port=lan_media_port,
+            lan_media_bind=lan_media_bind,
+            lan_media_public_host=lan_media_public_host,
+            lan_media_store_file=lan_media_store_file,
+            lan_file_base_url=lan_file_base_url,
+            lan_file_root_dir=lan_file_root_dir,
         )
 
     def is_token_valid(self) -> bool:

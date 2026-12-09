@@ -22,6 +22,7 @@ def mock_bot(tmp_path):
         schedules_file=str(tmp_path / "bot_schedules.json"),
         log_file=str(tmp_path / "gateway.log"),
         error_log_file=str(tmp_path / "errors.log"),
+        lan_media_store_file=str(tmp_path / "lan_media_tokens.json"),
     )
     bot = AgyTelegramBot(cfg)
     bot.client.send_message = AsyncMock(return_value={"message_id": 999})
@@ -2339,6 +2340,147 @@ async def test_bot_logs_and_traces_commands_and_callbacks(mock_bot):
     })
     assert "latest ReadTimeout" in mock_bot.client.edit_message_text.call_args[1]["text"]
     assert mock_bot.client.answer_callback_query.call_args[1]["text"] == "Refreshed"
+
+
+@pytest.mark.asyncio
+async def test_bot_stop_during_turn_suppresses_final_delivery(mock_bot, monkeypatch):
+    import json
+
+    mock_bot.session_manager.create_project(100, "demoapp", str(mock_bot.config.agy_working_dir))
+
+    async def mock_stopped_stream(self, prompt, **kwargs):
+        yield AgyEvent(type="init", conversation_id="conv-stop-raw")
+        yield AgyEvent(type="text_delta", text_delta="<div class=\"card\"><ul><li>Partial HTML")
+        # Simulate /stop interrupting the active bridge mid-stream
+        self._is_stopped = True
+        return
+
+    monkeypatch.setattr(AgyBridge, "run_streaming", mock_stopped_stream)
+    mock_bot.client.send_document.reset_mock()
+    mock_bot.client.edit_message_text.reset_mock()
+    mock_bot.client.send_message.reset_mock()
+
+    await mock_bot.process_update({"message": {"chat": {"id": 100}, "text": "Analyze demoapp", "message_id": 930}})
+
+    # Initial placeholder "Contacting agy..." is the only message; no multi-part raw HTML or doc is sent
+    assert mock_bot.client.send_message.call_count == 1
+    assert mock_bot.client.edit_message_text.call_count == 0
+    assert mock_bot.client.send_document.call_count == 0
+
+    spans = [json.loads(ln) for ln in Path(mock_bot.config.traces_file).read_text(encoding="utf-8").splitlines()]
+    assert spans[-1]["status"] == "CANCELLED"
+    assert mock_bot.session_manager.is_busy(100) is False
+
+
+@pytest.mark.asyncio
+async def test_bot_long_or_raw_html_auto_export_single_preview_and_429_backoff(mock_bot, monkeypatch):
+    from gateway.telegram_client import TelegramAPIError
+
+    mock_bot.session_manager.create_project(100, "demoapp", str(mock_bot.config.agy_working_dir))
+
+    raw_html_doc = (
+        "<!DOCTYPE html><html><head><title>DemoApp Report</title></head><body>"
+        + "<div class=\"card\"><div class=\"card-title\">Routing</div><ul><li>Item details</li></ul></div>\n" * 60
+        + "</body></html>\n\n[AGY_ACTIONS]\n- 🔄 Refresh: /status\n[END_AGY_ACTIONS]"
+    )
+
+    # First streaming edit hits Telegram 429 (retry_after=60s) -> backoff skips follow-up streaming edits
+    edit_calls = 0
+
+    async def mock_edit(chat_id, message_id, text, **kwargs):
+        nonlocal edit_calls
+        edit_calls += 1
+        if edit_calls == 1:
+            raise TelegramAPIError(429, "Too Many Requests", retry_after=60.0)
+        return {"message_id": message_id}
+
+    mock_bot.client.edit_message_text = AsyncMock(side_effect=mock_edit)
+    mock_bot.config.stream_throttle_seconds = 0.0
+
+    async def mock_stream_html(self, prompt, **kwargs):
+        yield AgyEvent(type="init", conversation_id="conv-demoapp-html")
+        yield AgyEvent(type="text_delta", text_delta="<div class=\"card\"><ul><li>Part 1</li>")
+        await asyncio.sleep(0.01)
+        yield AgyEvent(type="text_delta", text_delta="<li>Part 2</li>")
+        await asyncio.sleep(0.01)
+        yield AgyEvent(type="result", response=raw_html_doc, duration_seconds=2.0, usage={"total_tokens": 500})
+
+    monkeypatch.setattr(AgyBridge, "run_streaming", mock_stream_html)
+    mock_bot.client.send_document.reset_mock()
+    mock_bot.client.send_message.reset_mock()
+
+    await mock_bot.process_update({"message": {"chat": {"id": 100}, "text": "status", "message_id": 940}})
+
+    # Only 2 edits total: 1 throttled streaming attempt (which triggered 429 backoff) + 1 final concise edit
+    assert edit_calls == 2
+    assert mock_bot._chat_edit_backoff_until[100] > 0
+    # Zero split-chunk raw HTML send_message calls (only placeholder / optional status banner)
+    sent_texts = [c[1]["text"] for c in mock_bot.client.send_message.call_args_list]
+    assert not any("<div" in t or "Full report" in t or "Routing" in t for t in sent_texts)
+    final_edit_text = mock_bot.client.edit_message_text.call_args[1]["text"]
+    assert "<div class=" not in final_edit_text
+    assert "DemoApp Report" in final_edit_text
+    # [AGY_ACTIONS] inline button survived preview condensation
+    markup = mock_bot.client.edit_message_text.call_args[1]["reply_markup"]
+    assert markup and any("Refresh" in btn["text"] for row in markup["inline_keyboard"] for btn in row)
+    # 1 HTML file attached without [AGY_ACTIONS] leaked inside
+    mock_bot.client.send_document.assert_called_once()
+    doc_bytes = mock_bot.client.send_document.call_args[1]["document_content"]
+    assert "<!DOCTYPE html>" in doc_bytes and "[AGY_ACTIONS]" not in doc_bytes
+
+
+@pytest.mark.asyncio
+async def test_bot_agy_file_media_preview_and_dlfile_callback(mock_bot, tmp_path, monkeypatch):
+    mock_bot.session_manager.create_project(100, "3d-model", str(tmp_path))
+    mp4 = tmp_path / "renders" / "turntable.mp4"
+    mp4.parent.mkdir(parents=True)
+    mp4_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+    mp4.write_bytes(mp4_bytes)
+
+    srv = mock_bot.lan_media
+    srv.bind_host = "127.0.0.1"
+    srv.port = 0
+    srv.start()
+    try:
+        async def mock_stream_mp4(self, prompt, **kwargs):
+            yield AgyEvent(type="init", conversation_id="conv-3d")
+            yield AgyEvent(
+                type="result",
+                response="Render complete.\n\n[AGY_FILE]\ntitle: 3D Turntable\n---\nrenders/turntable.mp4\n[END_AGY_FILE]",
+                duration_seconds=1.2,
+                usage={"total_tokens": 200},
+            )
+
+        monkeypatch.setattr(AgyBridge, "run_streaming", mock_stream_mp4)
+        mock_bot.client.send_document.reset_mock()
+
+        await mock_bot.process_update({"message": {"chat": {"id": 100}, "text": "render turntable", "message_id": 950}})
+
+        mock_bot.client.send_document.assert_called_once()
+        doc_kwargs = mock_bot.client.send_document.call_args[1]
+        assert doc_kwargs["filename"] == "turntable_preview.html"
+        assert "<video controls playsinline" in doc_kwargs["document_content"]
+        assert "/file renders/turntable.mp4" in doc_kwargs["caption"]
+        kb = doc_kwargs["reply_markup"]
+        dl_btn = next(b for row in kb["inline_keyboard"] for b in row if b["callback_data"].startswith("dlfile:"))
+        assert "turntable.mp4" in dl_btn["text"]
+
+        # Tapping inline dlfile button sends original raw MP4 via handle_cmd_file
+        mock_bot.client.send_document.reset_mock()
+        await mock_bot.process_update({
+            "callback_query": {
+                "id": "cq_dl_mp4",
+                "from": {"id": 100},
+                "message": {"chat": {"id": 100}, "message_id": 1000},
+                "data": dl_btn["callback_data"],
+            }
+        })
+        mock_bot.client.send_document.assert_called_once()
+        raw_kwargs = mock_bot.client.send_document.call_args[1]
+        assert raw_kwargs["filename"] == "turntable.mp4"
+        assert Path(raw_kwargs["document_content"]).read_bytes() == mp4_bytes
+    finally:
+        srv.stop()
 
 
 

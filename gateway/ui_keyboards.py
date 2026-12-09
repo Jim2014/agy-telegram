@@ -40,6 +40,8 @@ ALL_BOT_COMMAND_SPECS: List[Dict[str, Any]] = [
     {"command": "pin", "description": "📌 Pin workspace status banner", "default_priority": 26},
     {"command": "stop", "description": "🛑 Interrupt running agy prompt", "default_priority": 25},
     {"command": "schedule", "description": "⏰ Cron & heartbeat background tasks", "default_priority": 24},
+    {"command": "board", "description": "🎛️ Control board & project status", "default_priority": 24},
+    {"command": "digest", "description": "📋 System-wide summary digest", "default_priority": 23},
     {"command": "logs", "description": "🚨 View recent error logs & trace spans", "default_priority": 23},
     {"command": "reset", "description": "🔄 Clear active conversation", "default_priority": 20},
     {"command": "delete", "description": "🗑️ Delete a project (/delete <name>)", "default_priority": 10},
@@ -74,6 +76,12 @@ COMMAND_ALIASES: Dict[str, str] = {
     "schedule": "schedule",
     "cron": "schedule",
     "heartbeat": "schedule",
+    "board": "board",
+    "dashboard": "board",
+    "control": "board",
+    "bus": "board",
+    "digest": "digest",
+    "report": "digest",
     "logs": "logs",
     "log": "logs",
     "errors": "logs",
@@ -301,13 +309,16 @@ async def fetch_agy_models(
         return _CACHED_MODELS
 
     # Resolve executable dynamically from provided path, ~/.local/bin/agy, or PATH
-    default_bin = str(Path.home() / ".local" / "bin" / "agy")
-    resolved_bin = agy_bin or default_bin
-    if not os.path.isfile(resolved_bin):
-        resolved_bin = shutil.which(resolved_bin) or shutil.which("agy") or default_bin
+    if agy_bin:
+        resolved_bin = agy_bin if os.path.isfile(agy_bin) else shutil.which(agy_bin)
+        fallback_target = agy_bin
+    else:
+        default_bin = str(Path.home() / ".local" / "bin" / "agy")
+        resolved_bin = default_bin if os.path.isfile(default_bin) else shutil.which("agy")
+        fallback_target = default_bin
 
-    if not os.path.isfile(resolved_bin) and not shutil.which(resolved_bin):
-        logger.warning("agy binary not found at %s, using fallback models.", resolved_bin)
+    if not resolved_bin:
+        logger.warning("agy binary not found at %s, using fallback models.", fallback_target)
         return DEFAULT_STATIC_MODELS
 
     try:
@@ -846,6 +857,57 @@ def build_logs_keyboard(view_mode: str = "errors") -> Dict[str, Any]:
                 {"text": "🔄 Refresh", "callback_data": f"logs:refresh:{mode}"},
                 {"text": "📊 Status", "callback_data": "status"},
             ],
+        ]
+    }
+
+
+def build_board_keyboard(projects: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Build inline action keyboard for the /board Control Plane summary."""
+    buttons: List[List[Dict[str, str]]] = [
+        [
+            {"text": "🔄 Refresh", "callback_data": "board:refresh"},
+            {"text": "📋 Digest", "callback_data": "board:digest"},
+            {"text": "🧩 Init Rules", "callback_data": "board:init_all"},
+        ]
+    ]
+    for p in projects[:8]:
+        pname = str(p.get("name", ""))
+        if not pname:
+            continue
+        status = str(p.get("status", "active"))
+        toggle_icon = "▶️ Resume" if status != "active" else "⏸️ Pause"
+        buttons.append([
+            {"text": f"{toggle_icon} {pname}", "callback_data": f"board:toggle:{pname}"},
+            {"text": f"📂 Open {pname}", "callback_data": f"board:open:{pname}"},
+        ])
+    buttons.append([
+        {"text": "⏰ Schedules", "callback_data": "sched:refresh"},
+        {"text": "📖 Help", "callback_data": "help:show"},
+    ])
+    return {"inline_keyboard": buttons}
+
+
+def build_bus_notify_keyboard(project: str) -> Dict[str, Any]:
+    """Build inline keyboard attached to proactive notifications sent via agy-bus."""
+    return {
+        "inline_keyboard": [
+            [
+                {"text": f"📂 Open {project}", "callback_data": f"board:open:{project}"},
+                {"text": f"⏸️ Pause {project}", "callback_data": f"board:pause:{project}"},
+            ]
+        ]
+    }
+
+
+def build_schedule_receipt_keyboard(task_id: str) -> Dict[str, Any]:
+    """Build inline keyboard for receipts when a project registers a self-scheduled task."""
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "⏸️ Pause", "callback_data": f"sched:toggle:{task_id}"},
+                {"text": "🗑 Delete", "callback_data": f"sched:del:{task_id}"},
+                {"text": "⏰ All Schedules", "callback_data": "sched:refresh"},
+            ]
         ]
     }
 

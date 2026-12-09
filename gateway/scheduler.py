@@ -177,6 +177,27 @@ def compute_next_run(
     raise ValueError(f"No matching run time within 366 days for cron expression '{spec}'.")
 
 
+def estimate_min_cron_interval_seconds(
+    spec: str,
+    sample_count: int = 5,
+    min_interval_seconds: int = 60,
+) -> int:
+    """Estimate the minimum gap in seconds between consecutive runs of an interval or cron spec."""
+    kind, normalized = parse_schedule_spec(spec, min_interval_seconds=min_interval_seconds)
+    if kind == "interval":
+        seconds = parse_interval_seconds(normalized, min_seconds=min_interval_seconds)
+        assert seconds is not None
+        return seconds
+
+    ts = time.time()
+    runs: List[float] = []
+    for _ in range(max(2, sample_count) + 1):
+        ts = compute_next_run(normalized, after_ts=ts, min_interval_seconds=min_interval_seconds)
+        runs.append(ts)
+    gaps = [int(round(runs[i + 1] - runs[i])) for i in range(len(runs) - 1)]
+    return min(gaps) if gaps else 60
+
+
 def is_quiet_heartbeat_reply(text: str) -> bool:
     """Return True if a heartbeat response indicates healthy status with no notification needed."""
     cleaned = (text or "").strip()
@@ -317,7 +338,11 @@ class TaskScheduler:
             schedule,
             min_interval_seconds=self.min_interval_seconds,
         )
-        norm_kind = "heartbeat" if (kind or "").strip().lower() == "heartbeat" else "cron"
+        raw_kind = (kind or "").strip().lower()
+        if raw_kind in ("heartbeat", "digest"):
+            norm_kind = raw_kind
+        else:
+            norm_kind = "cron"
         ts = time.time() if now is None else float(now)
         next_ts = compute_next_run(
             normalized_spec,
@@ -352,6 +377,44 @@ class TaskScheduler:
         ]
         items.sort(key=lambda t: (t.created_at, t.task_id))
         return items
+
+    def list_tasks_for_project(
+        self,
+        project: str,
+        chat_id: Optional[int] = None,
+    ) -> List[ScheduledTask]:
+        """Return scheduled tasks owned by a specific project."""
+        target_proj = (project or "").strip()
+        return [
+            t for t in self.list_tasks(chat_id=chat_id)
+            if t.project == target_proj
+        ]
+
+    def set_project_tasks_enabled(
+        self,
+        project: str,
+        enabled: bool,
+        now: Optional[float] = None,
+    ) -> int:
+        """Enable or disable all scheduled tasks belonging to a specific project."""
+        target_proj = (project or "").strip()
+        if not target_proj:
+            return 0
+        changed = 0
+        ts = time.time() if now is None else float(now)
+        for task in self._tasks.values():
+            if task.project == target_proj and task.enabled != bool(enabled):
+                task.enabled = bool(enabled)
+                if task.enabled:
+                    task.next_run_at = compute_next_run(
+                        task.schedule,
+                        after_ts=ts,
+                        min_interval_seconds=self.min_interval_seconds,
+                    )
+                changed += 1
+        if changed:
+            self.save()
+        return changed
 
     def get_task(self, task_id: str, chat_id: Optional[int] = None) -> Optional[ScheduledTask]:
         """Look up a task by ID (with optional chat ownership check)."""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import csv
 import html
 import io
@@ -11,17 +12,35 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from gateway.lan_media import guess_media_mime_type
 
 BINARY_EXTENSIONS = {
-    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".svgz",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".svg", ".svgz",
     ".pdf", ".epub",
     ".zip", ".tar", ".gz", ".7z", ".rar", ".bz2", ".xz",
     ".exe", ".dll", ".so", ".dylib", ".bin", ".o", ".a",
     ".pyc", ".pyo", ".pyd", ".class",
     ".woff", ".woff2", ".ttf", ".eot", ".otf",
-    ".mp3", ".mp4", ".wav", ".ogg", ".mov", ".webm", ".flac",
+    ".mp3", ".mp4", ".wav", ".ogg", ".mov", ".webm", ".flac", ".m4v", ".mkv", ".avi", ".m4a",
+    ".glb", ".gltf", ".stl", ".obj", ".fbx", ".3mf", ".usdz", ".blend",
     ".sqlite", ".db", ".sqlite3",
 }
+
+
+def classify_media_kind(file_path: Path) -> str:
+    """Classify a non-HTML workspace file into video, image, audio, pdf, 3d, or binary."""
+    ext = file_path.suffix.lower()
+    if ext in (".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"):
+        return "video"
+    if ext in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".ico"):
+        return "image"
+    if ext in (".mp3", ".wav", ".ogg", ".oga", ".m4a", ".flac"):
+        return "audio"
+    if ext == ".pdf":
+        return "pdf"
+    if ext in (".glb", ".gltf", ".stl", ".obj", ".fbx", ".3mf", ".usdz", ".blend"):
+        return "3d"
+    return "binary"
 
 
 def is_binary_file(file_path: Path) -> bool:
@@ -752,3 +771,273 @@ def render_file_to_html(
     # 6. Fallback for text files
     html_doc = render_code_template(name, effective_rel, raw_content, "text", file_size_str)
     return True, html_doc, output_filename
+
+
+_MEDIA_KIND_META: Dict[str, Tuple[str, str]] = {
+    "video": ("🎬", "Video"),
+    "image": ("🖼️", "Image"),
+    "audio": ("🎧", "Audio"),
+    "pdf": ("📕", "PDF Document"),
+    "3d": ("🧊", "3D Asset"),
+    "binary": ("📦", "Binary File"),
+}
+
+
+def render_media_preview_html(
+    target_file: Path,
+    rel_path: str,
+    project_name: str = "Workspace",
+    lan_url: Optional[str] = None,
+    title: Optional[str] = None,
+) -> str:
+    """
+    Build a mobile-first standalone HTML preview page for non-HTML/media workspace files.
+    Supports same-network inline playback (<video>/<img>/<audio>) via `lan_url` (or inline base64
+    for small images), and always shows an off-network copyable `/file` Telegram command.
+    """
+    name = target_file.name
+    ext_label = target_file.suffix.lstrip(".").upper() or "FILE"
+    kind = classify_media_kind(target_file)
+    icon, kind_label = _MEDIA_KIND_META.get(kind, ("📄", "File"))
+    try:
+        file_size = target_file.stat().st_size
+    except OSError:
+        file_size = 0
+    size_str = format_file_size(file_size)
+    page_title = title or name
+    esc_title = html.escape(page_title)
+    esc_name = html.escape(name)
+    esc_rel = html.escape(rel_path)
+    esc_proj = html.escape(project_name)
+    esc_lan_url = html.escape(lan_url or "", quote=True)
+    file_cmd = f"/file {rel_path}"
+    esc_cmd = html.escape(file_cmd)
+
+    # Embed small images inline so they render even outside the LAN
+    inline_img_src = ""
+    if kind == "image" and 0 < file_size <= 512 * 1024 and target_file.suffix.lower() in (
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg",
+    ):
+        try:
+            raw_b64 = base64.b64encode(target_file.read_bytes()).decode("ascii")
+            inline_img_src = f"data:{guess_media_mime_type(target_file)};base64,{raw_b64}"
+        except OSError:
+            inline_img_src = ""
+
+    media_parts: List[str] = []
+    lan_dl_url = f"{lan_url}&download=1" if (lan_url and "?" in lan_url) else (f"{lan_url}?download=1" if lan_url else "")
+    esc_lan_dl_url = html.escape(lan_dl_url, quote=True)
+    esc_mime = html.escape(guess_media_mime_type(target_file), quote=True)
+
+    if kind == "video":
+        if lan_url:
+            media_parts.append(
+                '<div class="action-row" style="margin-top:0;margin-bottom:12px;">'
+                f'<a class="btn-primary" href="{esc_lan_url}" target="_blank" rel="noopener noreferrer">▶️ Play Video in New Window (LAN)</a>'
+                f'<a class="btn-secondary" href="{esc_lan_dl_url}" target="_blank" rel="noopener noreferrer" download="{esc_name}">⬇️ Save Video (LAN)</a>'
+                '</div>'
+            )
+            media_parts.append(
+                '<div class="hint-text">Mobile tip: Telegram\'s built-in viewer often blocks inline video playback; tap <b>Play Video in New Window (LAN)</b> above to play smoothly in your browser.</div>'
+            )
+            media_parts.append(
+                f'<div class="media-frame"><video controls playsinline webkit-playsinline preload="metadata" '
+                f'onerror="showOfflineFallback()"><source src="{esc_lan_url}" type="{esc_mime}" /></video></div>'
+            )
+        else:
+            media_parts.append(
+                '<div class="notice-box">📡 Same-LAN media server is disabled or unreachable. Use Telegram below to download the video file to your phone.</div>'
+            )
+    elif kind == "image":
+        if inline_img_src:
+            media_parts.append(
+                f'<div class="media-frame"><img src="{inline_img_src}" alt="{esc_name}" /></div>'
+            )
+        elif lan_url:
+            media_parts.append(
+                f'<div class="media-frame"><img src="{esc_lan_url}" alt="{esc_name}" onerror="showOfflineFallback()" /></div>'
+            )
+        if lan_url:
+            media_parts.append(
+                f'<div class="action-row"><a class="btn-primary" href="{esc_lan_url}" target="_blank" rel="noopener noreferrer">🌐 Open Original Image on LAN</a></div>'
+            )
+        elif not inline_img_src:
+            media_parts.append(
+                '<div class="notice-box">📡 Same-LAN media server is disabled. Use the Telegram command below to download the original image.</div>'
+            )
+    elif kind == "audio":
+        if lan_url:
+            media_parts.append(
+                f'<div class="media-frame" style="padding:14px;"><audio controls preload="metadata" '
+                f'src="{esc_lan_url}" onerror="showOfflineFallback()"></audio></div>'
+            )
+            media_parts.append(
+                f'<div class="action-row"><a class="btn-primary" href="{esc_lan_url}" target="_blank" rel="noopener noreferrer">🌐 Open Audio on LAN</a></div>'
+            )
+        else:
+            media_parts.append(
+                '<div class="notice-box">📡 Same-LAN media server is disabled. Use the Telegram command below to download the audio file.</div>'
+            )
+    else:
+        if lan_url:
+            media_parts.append(
+                f'<div class="action-row"><a class="btn-primary" href="{esc_lan_url}" target="_blank" rel="noopener noreferrer">🌐 Open / Download on LAN ({ext_label})</a></div>'
+            )
+        else:
+            media_parts.append(
+                f'<div class="notice-box">📦 <b>{html.escape(kind_label)} ({ext_label})</b> cannot be rendered directly inside offline HTML without LAN streaming. Use Telegram below to download to your phone.</div>'
+            )
+
+    media_html = "\n".join(media_parts)
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{esc_title} · Media Preview</title>
+<style>
+{get_base_css()}
+.media-card {{
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px;
+  margin-bottom: 14px;
+}}
+.media-frame {{
+  width: 100%;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #020617;
+  border: 1px solid var(--border);
+  text-align: center;
+}}
+.media-frame video, .media-frame img {{
+  display: block;
+  width: 100%;
+  max-height: 72vh;
+  object-fit: contain;
+  margin: 0 auto;
+}}
+.media-frame audio {{
+  width: 100%;
+}}
+.action-row {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}}
+.btn-primary {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--accent);
+  color: #ffffff;
+  text-decoration: none;
+  padding: 9px 14px;
+  border-radius: 8px;
+  font-size: 0.85rem;
+  font-weight: 600;
+}}
+.btn-secondary {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text);
+  border: 1px solid var(--border);
+  text-decoration: none;
+  padding: 9px 14px;
+  border-radius: 8px;
+  font-size: 0.85rem;
+  font-weight: 500;
+}}
+.hint-text {{
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-bottom: 10px;
+  line-height: 1.45;
+}}
+.notice-box, .offline-banner {{
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}}
+.offline-banner {{
+  display: none;
+  margin-top: 12px;
+}}
+.cmd-row {{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}}
+.cmd-pill {{
+  flex: 1 1 200px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 0.82rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  color: var(--text);
+}}
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <div>
+      <div class="title">{icon} {esc_name}</div>
+      <div style="font-size:0.78rem;color:var(--text-muted);margin-top:3px;">📁 {esc_proj} · {esc_rel}</div>
+    </div>
+    <div class="meta-badges">
+      <span class="badge accent">{html.escape(ext_label)} · {html.escape(kind_label)}</span>
+      <span class="badge">{size_str}</span>
+    </div>
+  </div>
+
+  <div class="media-card">
+    {media_html}
+    <div id="offline-fallback" class="offline-banner">
+      ⚠️ <b>Cannot reach LAN stream URL</b> — You appear to be off the home/office Wi-Fi or the LAN port is blocked. Tap <b>Copy /file Command</b> below (or the download button under this message in Telegram) to send the original file directly to your phone.
+    </div>
+  </div>
+
+  <div class="media-card">
+    <div style="font-weight:600;font-size:0.9rem;">📱 Off-Network / Telegram Direct Download</div>
+    <div style="font-size:0.8rem;color:var(--text-muted);margin-top:4px;">Send this command to the bot anytime to download the original file directly to Telegram:</div>
+    <div class="cmd-row">
+      <code id="file-cmd-text" class="cmd-pill">{esc_cmd}</code>
+      <button class="btn-copy" onclick="copyFileCmd(this)">📋 Copy /file Command</button>
+    </div>
+  </div>
+</div>
+<script>
+function showOfflineFallback() {{
+  var el = document.getElementById('offline-fallback');
+  if (el) el.style.display = 'block';
+}}
+function copyFileCmd(btn) {{
+  var txt = document.getElementById('file-cmd-text').innerText;
+  if (navigator.clipboard && navigator.clipboard.writeText) {{
+    navigator.clipboard.writeText(txt).then(function() {{
+      var old = btn.innerText;
+      btn.innerText = '✅ Copied!';
+      setTimeout(function() {{ btn.innerText = old; }}, 1500);
+    }});
+  }}
+}}
+</script>
+</body>
+</html>"""

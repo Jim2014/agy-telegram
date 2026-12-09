@@ -8,7 +8,8 @@ import html
 from pathlib import Path
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import unquote
 
 MAX_TELEGRAM_MESSAGE_LEN = 4000
 
@@ -372,6 +373,80 @@ def format_tool_summary(
         return f"🔧 <i>{escape_html(tool_name)}</i> [{escape_html(state)}]{dur_str}"
 
 
+_HTML_STRUCTURAL_TAG_RE = re.compile(
+    r"</?(?:html|head|body|div|style|section|article|table|thead|tbody|tr|td|ul|ol|li)\b[^>]*>",
+    re.IGNORECASE,
+)
+_HTML_RAW_START_RE = re.compile(
+    r"(?:<!doctype\s+html|<html\b|<head\b|<style\b|<div\b|<ul\b|<table\b)",
+    re.IGNORECASE,
+)
+
+
+def looks_like_raw_html_document(text: str) -> bool:
+    """Detect whether non-fenced text contains standalone/raw HTML document markup."""
+    if not text or "<" not in text:
+        return False
+    without_fences = re.sub(r"```[\s\S]*?```", "", text).strip()
+    if not without_fences:
+        return False
+    low = without_fences.lower()
+    if low.startswith(("<!doctype html", "<html")):
+        return True
+    if "<!doctype html" in low or ("<html" in low and ("</html>" in low or "<body" in low)):
+        return True
+    if "</head>" in low and "<body" in low:
+        return True
+    structural_tags = _HTML_STRUCTURAL_TAG_RE.findall(without_fences)
+    if len(structural_tags) >= 3 and any(
+        close_tag in low for close_tag in ("</div>", "</li>", "</ul>", "</ol>", "</table>", "</style>")
+    ):
+        return True
+    return False
+
+
+def _mask_streaming_protocol_and_html(text: str) -> str:
+    """Replace in-flight protocol payloads and raw HTML blocks with clean status notes."""
+    if not text:
+        return text
+
+    masked = AGY_FILE_PATTERN.sub("\n\n📄 *(HTML report attachment ready...)*", text)
+    masked = re.sub(
+        r"(?:^|\r?\n)[ \t]*\[AGY_FILE\][ \t]*\r?\n[\s\S]*$",
+        "\n\n📄 *(Generating standalone HTML report attachment...)*",
+        masked,
+        flags=re.IGNORECASE,
+    )
+    masked = re.sub(
+        r"^\[AGY_FILE\][\s\S]*$",
+        "📄 *(Generating standalone HTML report attachment...)*",
+        masked,
+        flags=re.IGNORECASE,
+    )
+    masked = re.sub(
+        r"(?:^|\r?\n)[ \t]*\[AGY_ACTIONS\][ \t]*\r?\n[\s\S]*$",
+        "",
+        masked,
+        flags=re.IGNORECASE,
+    )
+
+    if looks_like_raw_html_document(masked):
+        # Mask raw HTML from the first document tag outside fenced code blocks
+        pos = 0
+        for part in re.split(r"(```[\s\S]*?```)", masked):
+            if part.startswith("```"):
+                pos += len(part)
+                continue
+            m = _HTML_RAW_START_RE.search(part)
+            if m:
+                prefix_text = masked[: pos + m.start()].strip()
+                note = "📄 *(Generating standalone HTML document...)*"
+                return f"{prefix_text}\n\n{note}" if prefix_text else note
+            pos += len(part)
+
+    return masked.strip()
+
+
 def format_streaming_message(
     tool_events: List[str],
     current_text: str = "",
@@ -386,12 +461,13 @@ def format_streaming_message(
     if not current_text and "accumulated_text" in kwargs:
         current_text = kwargs["accumulated_text"]
 
-    # Strip any in-flight [AGY_VOICE] or [AGY_TEXT] tags from streaming preview
+    # Strip any in-flight [AGY_VOICE], [AGY_FILE], [AGY_ACTIONS], or raw HTML from streaming preview
     if current_text:
         if "[AGY_VOICE" in current_text:
             current_text = re.sub(r"\[AGY_VOICE.*?(?:\[END_AGY_VOICE\]|$)", "", current_text, flags=re.DOTALL | re.IGNORECASE).strip()
         current_text = re.sub(r"\[/?AGY_TEXT\]", "", current_text, flags=re.IGNORECASE).strip()
         current_text = re.sub(r"\[/?AGY_DISPLAY\]", "", current_text, flags=re.IGNORECASE).strip()
+        current_text = _mask_streaming_protocol_and_html(current_text)
 
     sections: List[str] = []
 
@@ -601,6 +677,60 @@ def should_export_as_file(prompt: str, response_text: str) -> bool:
         return True
 
     return False
+
+
+def build_auto_export_preview(
+    clean_text: str,
+    filename: str,
+    prefix: str = "report",
+    max_preview_chars: int = 900,
+) -> str:
+    """Condense long reports or raw HTML into a clean single-message Telegram summary."""
+    header = f"📄 _Full {prefix} generated and attached below: `{filename}`_"
+    body = (clean_text or "").strip()
+    if not body:
+        return header
+
+    if looks_like_raw_html_document(body):
+        title_match = re.search(r"<title[^>]*>(.*?)</title>", body, flags=re.IGNORECASE | re.DOTALL)
+        title_txt = html.unescape(title_match.group(1).strip()) if title_match else ""
+        stripped = re.sub(r"<style[^>]*>[\s\S]*?</style>", " ", body, flags=re.IGNORECASE)
+        stripped = re.sub(r"<script[^>]*>[\s\S]*?</script>", " ", stripped, flags=re.IGNORECASE)
+        stripped = re.sub(r"<[^>]+>", " ", stripped)
+        stripped = html.unescape(re.sub(r"[ \t]+", " ", stripped))
+        excerpt_lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
+        excerpt = " ".join(excerpt_lines)
+        if len(excerpt) > 360:
+            cut = excerpt[:357].rsplit(" ", 1)[0].strip()
+            excerpt = (cut or excerpt[:357]) + "..."
+        parts = [header]
+        if title_txt and title_txt.lower() not in excerpt.lower():
+            parts.append(f"**{title_txt}**")
+        if excerpt:
+            parts.append(excerpt)
+        return "\n\n".join(parts)
+
+    if len(body) <= 1500:
+        return f"{header}\n\n{body}"
+
+    preview = body[:max_preview_chars]
+    split_para = preview.rfind("\n\n", 250)
+    if split_para != -1:
+        preview = preview[:split_para].rstrip()
+    else:
+        split_line = preview.rfind("\n", 250)
+        if split_line != -1:
+            preview = preview[:split_line].rstrip()
+        else:
+            split_space = preview.rfind(" ", 250)
+            if split_space != -1:
+                preview = preview[:split_space].rstrip()
+            preview += "..."
+
+    if preview.count("```") % 2 != 0:
+        preview = f"{preview}\n```"
+
+    return f"{header}\n\n{preview}\n\n_... (full {prefix} attached below)_"
 
 
 def generate_standalone_html(
@@ -887,6 +1017,10 @@ class AgyFileBlock:
     content: str = ""
     mode: str = "html"  # "html", "path"
     raw_block: str = ""
+    source_file_path: Optional[str] = None
+    source_rel_path: Optional[str] = None
+    source_filename: Optional[str] = None
+    is_media_preview: bool = False
 
 
 AGY_FILE_PATTERN = re.compile(
@@ -910,6 +1044,18 @@ def sanitize_filename(raw_name: str, default_ext: str = ".html") -> str:
     return name
 
 
+def build_preview_html_filename(raw_name: str, is_media_preview: bool = False) -> str:
+    """Build an HTML output filename, avoiding ugly `.mp4.html` extensions for media previews."""
+    cleaned = sanitize_filename(raw_name)
+    if not is_media_preview:
+        return cleaned
+    name_only = Path((raw_name or "").strip()).name
+    if name_only.lower().endswith((".html", ".htm")):
+        return sanitize_filename(name_only)
+    stem = Path(name_only).stem or "preview"
+    return sanitize_filename(f"{stem}_preview.html")
+
+
 def detect_content_mode(content: str, mode_hint: Optional[str] = None) -> str:
     """
     Detect whether block content is:
@@ -928,9 +1074,15 @@ def detect_content_mode(content: str, mode_hint: Optional[str] = None) -> str:
 
     # 1. File path check: single non-empty line without html tags
     if len(lines) == 1:
-        line = lines[0].strip()
+        line = lines[0].strip().strip("`\"'")
         is_path_prefix = line.startswith(("./", "../", "/", "~/", "runtime/", "out/", "build/", "dist/"))
-        is_file_ext = bool(re.search(r"\.(html|htm|txt|json|diff|patch|log|py|js|sh|css|yml|yaml|csv|pdf)$", line, re.IGNORECASE))
+        is_file_ext = bool(re.search(
+            r"\.(html|htm|txt|json|diff|patch|log|py|js|sh|css|yml|yaml|csv|pdf|"
+            r"mp4|mov|m4v|webm|mkv|avi|png|jpg|jpeg|gif|webp|svg|bmp|"
+            r"mp3|wav|ogg|oga|m4a|flac|glb|gltf|stl|obj|fbx|3mf|usdz|blend|zip|tar|gz|7z)$",
+            line,
+            re.IGNORECASE,
+        ))
         has_no_spaces = " " not in line
         has_no_html_tags = not any(c in line for c in ("<", ">"))
 
@@ -1021,6 +1173,18 @@ def extract_agy_file_blocks(text: str) -> Tuple[str, List[AgyFileBlock]]:
         return ""
 
     cleaned = AGY_FILE_PATTERN.sub(repl, text)
+
+    # Recover a truncated standalone [AGY_FILE] tail missing [END_AGY_FILE]
+    unclosed_match = re.search(
+        r"(?:^|\r?\n)[ \t]*\[AGY_FILE\][ \t]*\r?\n([\s\S]+)$",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    if unclosed_match:
+        raw_tail = re.sub(r"\r?\n[ \t]*\[END_AGY_FILE\][ \t]*$", "", unclosed_match.group(1), flags=re.IGNORECASE)
+        blocks.append(parse_agy_file_block(raw_tail))
+        cleaned = cleaned[: unclosed_match.start()]
+
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     return cleaned, blocks
 
@@ -1255,23 +1419,156 @@ img { max-width: 100%; height: auto; }
     )
 
 
+def _rewrite_local_html_media_links(
+    html_text: str,
+    base_dirs: List[Path],
+    workspace_root: Path,
+    lan_url_resolver: Optional[Callable[[Path], Optional[str]]] = None,
+) -> Tuple[str, List[Tuple[str, Path]]]:
+    """Rewrite relative workspace media/file links inside HTML to LAN URLs and collect `/file` refs."""
+    if not html_text or ("src=" not in html_text.lower() and "href=" not in html_text.lower()):
+        return html_text, []
+
+    referenced: List[Tuple[str, Path]] = []
+    seen_paths: Dict[str, str] = {}
+    url_by_path: Dict[str, str] = {}
+
+    attr_re = re.compile(r'((?:src|href)\s*=\s*)(["\'])([^"\']+)\2', re.IGNORECASE)
+
+    def _resolve_local_file(raw_ref: str) -> Optional[Path]:
+        clean_ref = unquote(raw_ref.strip()).split("#", 1)[0].split("?", 1)[0]
+        if not clean_ref:
+            return None
+        low = clean_ref.lower()
+        if low.startswith(("http://", "https://", "data:", "blob:", "mailto:", "tel:", "javascript:")):
+            return None
+        if clean_ref.startswith("file://"):
+            clean_ref = clean_ref[7:]
+        candidate = Path(clean_ref).expanduser()
+        if candidate.is_absolute():
+            try:
+                resolved = candidate.resolve()
+                return resolved if resolved.is_file() else None
+            except OSError:
+                return None
+        for bdir in base_dirs:
+            try:
+                resolved = (bdir / candidate).resolve()
+                if resolved.is_file():
+                    return resolved
+            except OSError:
+                continue
+        return None
+
+    def _repl(match: re.Match) -> str:
+        prefix, quote_ch, raw_val = match.groups()
+        resolved = _resolve_local_file(raw_val)
+        if resolved is None:
+            return match.group(0)
+        # Leave companion web assets and HTML sub-links untouched
+        if resolved.suffix.lower() in (".html", ".htm", ".css", ".js"):
+            return match.group(0)
+
+        key = str(resolved)
+        if key not in seen_paths:
+            try:
+                rel_p = str(resolved.relative_to(workspace_root))
+            except ValueError:
+                rel_p = str(resolved)
+            seen_paths[key] = rel_p
+            referenced.append((rel_p, resolved))
+
+        if lan_url_resolver is not None:
+            lan_url = lan_url_resolver(resolved)
+            if lan_url:
+                url_by_path[key] = lan_url
+                return f"{prefix}{quote_ch}{html.escape(lan_url, quote=True)}{quote_ch}"
+        return match.group(0)
+
+    rewritten = attr_re.sub(_repl, html_text)
+
+    if "<video" in rewritten.lower():
+        known_urls = set(url_by_path.values())
+        video_block_re = re.compile(r"(<video\b[^>]*>.*?</video>)", re.IGNORECASE | re.DOTALL)
+        src_re = re.compile(r'src\s*=\s*(["\'])([^"\']+)\1', re.IGNORECASE)
+
+        def _after_video(v_match: re.Match) -> str:
+            block = v_match.group(1)
+            video_url = ""
+            for _, candidate in src_re.findall(block):
+                unesc = html.unescape(candidate).strip()
+                if unesc in known_urls or unesc.lower().startswith(("http://", "https://")):
+                    video_url = unesc
+                    break
+            if not video_url:
+                return block
+            esc_u = html.escape(video_url, quote=True)
+            dl_u = f"{video_url}&download=1" if "?" in video_url else f"{video_url}?download=1"
+            esc_dl = html.escape(dl_u, quote=True)
+            bar = (
+                '<div class="agy-video-open-bar" style="display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 12px 0;">'
+                f'<a href="{esc_u}" target="_blank" rel="noopener noreferrer" '
+                'style="display:inline-flex;align-items:center;gap:6px;background:#2f81f7;color:#ffffff;'
+                'text-decoration:none;padding:8px 13px;border-radius:8px;font-size:0.85rem;font-weight:600;">'
+                '▶️ Open Video in New Window (LAN)</a>'
+                f'<a href="{esc_dl}" target="_blank" rel="noopener noreferrer" download '
+                'style="display:inline-flex;align-items:center;gap:6px;background:#21262d;color:#e6edf3;'
+                'border:1px solid #30363d;text-decoration:none;padding:8px 13px;border-radius:8px;font-size:0.85rem;">'
+                '⬇️ Download (LAN)</a>'
+                '</div>'
+            )
+            return f"{block}\n{bar}"
+
+        rewritten = video_block_re.sub(_after_video, rewritten)
+
+    if referenced:
+        item_lines = []
+        for rel_p, resolved in referenced[:12]:
+            lan_u = url_by_path.get(str(resolved))
+            if lan_u:
+                item_lines.append(
+                    f'<li><code>/file {html.escape(rel_p)}</code> · '
+                    f'<a href="{html.escape(lan_u, quote=True)}" target="_blank" rel="noopener noreferrer" '
+                    'style="color:#58a6ff;font-weight:600;text-decoration:none;">🌐 Open on LAN</a></li>'
+                )
+            else:
+                item_lines.append(f'<li><code>/file {html.escape(rel_p)}</code></li>')
+        items_html = "\n".join(item_lines)
+        footer_card = (
+            '<div class="agy-referenced-files" style="margin-top:20px;padding:12px 14px;'
+            'border:1px solid #30363d;border-radius:8px;background:rgba(47,129,247,0.08);font-size:0.85rem;">'
+            '<div style="font-weight:600;margin-bottom:6px;">📱 Off-Network Telegram Download Commands</div>'
+            '<ul style="margin:0;padding-left:18px;">'
+            f'{items_html}'
+            '</ul></div>'
+        )
+        if "</body>" in rewritten.lower():
+            rewritten = re.sub(r"(</body>)", footer_card + r"\n\1", rewritten, count=1, flags=re.IGNORECASE)
+        else:
+            rewritten = f"{rewritten}\n{footer_card}"
+
+    return rewritten, referenced
+
+
 def render_agy_file(
     block: AgyFileBlock,
     base_dir: Optional[str] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    lan_url_resolver: Optional[Callable[[Path], Optional[str]]] = None,
 ) -> Tuple[Optional[str], Optional[str]]:
     """
     Render an AgyFileBlock into a mobile-optimized standalone HTML document.
-    Directly uses the agy-generated HTML or workspace HTML file without intermediate Markdown conversion.
-    Returns:
-        (html_content, error_message)
+    Differentiates HTML files, binary/media files (preview card + LAN stream + `/file` hint),
+    and source/text files without corrupting binary data.
     """
+    from gateway.file_renderers import is_binary_file, render_file_to_html, render_media_preview_html
+
     mode = block.mode
     content = block.content.strip()
 
     if mode == "path":
-        raw_path = content
-        base = Path(base_dir) if base_dir else Path.cwd()
+        raw_path = content.strip("`\"'")
+        base = Path(base_dir).expanduser().resolve() if base_dir else Path.cwd()
         target_path = Path(raw_path).expanduser()
         if not target_path.is_absolute():
             target_path = (base / target_path).resolve()
@@ -1282,12 +1579,55 @@ def render_agy_file(
             return None, f"File not found: {raw_path} (resolved: {target_path})"
 
         try:
-            file_text = target_path.read_text(encoding="utf-8", errors="replace")
-        except Exception as e:
-            return None, f"Failed to read file {raw_path}: {e}"
+            rel_path = str(target_path.relative_to(base))
+        except ValueError:
+            rel_path = str(target_path)
 
-        html_doc = wrap_raw_html_for_mobile(title=block.title, raw_html_content=file_text, metadata=metadata)
-        return html_doc, None
+        block.source_file_path = str(target_path)
+        block.source_rel_path = rel_path
+        block.source_filename = target_path.name
+        proj_name = str((metadata or {}).get("project") or base.name or "Workspace")
+
+        # 1. Existing HTML files: rewrite relative media links for LAN playback & wrap cleanly
+        if target_path.suffix.lower() in (".html", ".htm"):
+            try:
+                file_text = target_path.read_text(encoding="utf-8", errors="replace")
+            except Exception as e:
+                return None, f"Failed to read file {raw_path}: {e}"
+            rewritten_html, _ = _rewrite_local_html_media_links(
+                file_text,
+                base_dirs=[target_path.parent, base],
+                workspace_root=base,
+                lan_url_resolver=lan_url_resolver,
+            )
+            html_doc = wrap_raw_html_for_mobile(title=block.title, raw_html_content=rewritten_html, metadata=metadata)
+            return html_doc, None
+
+        # 2. Binary / Media files (.mp4, images, audio, 3D assets, pdf, zip):
+        # never decode as UTF-8; build a dedicated HTML preview page with LAN playback + /file command
+        if is_binary_file(target_path):
+            block.is_media_preview = True
+            if block.filename == sanitize_filename(target_path.name):
+                block.filename = build_preview_html_filename(target_path.name, is_media_preview=True)
+            lan_url = lan_url_resolver(target_path) if lan_url_resolver else None
+            html_doc = render_media_preview_html(
+                target_file=target_path,
+                rel_path=rel_path,
+                project_name=proj_name,
+                lan_url=lan_url,
+                title=block.title if block.title != "agy Response" else target_path.name,
+            )
+            return html_doc, None
+
+        # 3. Non-HTML text / code / markdown / diff / csv files
+        is_conv, html_doc, _ = render_file_to_html(
+            target_file=target_path,
+            project_name=proj_name,
+            rel_path=rel_path,
+        )
+        if is_conv and html_doc:
+            return html_doc, None
+        return None, f"Unable to render file {raw_path} as HTML"
 
     else:  # html (direct HTML generated by agy)
         html_doc = wrap_raw_html_for_mobile(title=block.title, raw_html_content=block.content, metadata=metadata)

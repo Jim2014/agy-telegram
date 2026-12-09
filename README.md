@@ -64,11 +64,11 @@ Generic multi-agent bot wrappers and remote terminal hacks often fall short when
 
 ## Engineering Challenges Solved
 
-- **Zero-Proxy Bidirectional `stream-json` Steering & Warm Process Pool (`gateway/agy_bridge.py`):** A single-coroutine stdout reader queue prevents asyncio `readuntil()` collisions while allowing live `stdin` steering and keeping the active `agy` subprocess warm across turns—automatically restarting whenever the model, reasoning effort, permission preset, or workspace changes.
+- **Zero-Proxy Bidirectional `stream-json` Steering & Warm Process Pool (`gateway/agy_bridge.py`):** A single-coroutine stdout reader queue with a **16 MiB line buffer** prevents asyncio `readuntil()` collisions and 64 KiB `LimitOverrunError` drops while allowing live `stdin` steering and keeping the active `agy` subprocess warm across turns—automatically restarting whenever the model, reasoning effort, permission preset, or workspace changes.
 - **Follow-Up Prompt Deduplication (`gateway/agy_bridge.py`, `gateway/config.py`):** Injects the full ~6.9 KB output protocol guide only on fresh sessions, while resumed and warm-reused turns receive only a compact single-line `COMPACT_TURN_REMINDER` (~96% per-turn protocol token overhead reduction).
 - **Defense-in-Depth Security & Zero Listening Ports (`gateway/session_manager.py`, `gateway/pairing.py`, `main.py`):** Defaults to `agy --mode auto` (native OS terminal sandbox), isolates `permission_preset` per project so an elevated `turbo` workspace never leaks into cross-project IPC or scheduled runs, enforces deny-by-default DM pairing with `0600` atomic stores, redacts `/bot<token>` URLs from logs, and delivers standalone mobile HTML directly via Telegram with zero open local HTTP ports.
 - **Loop-Safe Multi-Hop `AGY_IPC` Mesh & Structured Span Tracing (`gateway/ipc_router.py`, `gateway/bot.py`):** Enforces server-side hop depth (`max(hop_count, len(visited))`), self-delegation and transitive cycle detection, non-clobbering ephemeral workers (`last_ipc_conversation_id`), and auto-rotated `runtime/traces.jsonl` logging `agent_turn`, nested `ipc_call`, and `scheduled_task` spans across `SUCCESS`, `TIMEOUT`, `ERROR`, and `CANCELLED` exits.
-- **Concurrency-Safe Orchestration & Self-Restart Handshake (`gateway/bot.py`, `gateway/telegram_client.py`, `restart.sh`):** Per-chat `asyncio.Lock` eliminates double-message admission races, `getUpdates` propagates HTTP `409 Conflict` for clean polling backoff, `/busy` switches cleanly between immediate `steer` and FIFO `queue` draining, and `runtime/turn_active.lock` + `runtime/restart.requested` defers restarts until active final reports finish sending.
+- **Concurrency-Safe Orchestration, Rate-Limit Backoff & Self-Restart Handshake (`gateway/bot.py`, `gateway/telegram_client.py`, `restart.sh`):** Per-chat `asyncio.Lock` eliminates double-message admission races, `getUpdates` propagates HTTP `409 Conflict` for clean polling backoff, adaptive streaming throttle (`1s -> 2.5s -> 4s`) + per-chat `429` retry-after backoff prevents rate-limit freezes, stopped turns skip stale partial delivery, `/busy` switches cleanly between immediate `steer` and FIFO `queue` draining, and `runtime/turn_active.lock` + `runtime/restart.requested` defers restarts until active final reports finish sending.
 - **Zero-Dependency Cron & Quiet Heartbeat Scheduler (`gateway/scheduler.py`):** Pure-Python interval (`30m`, `6h`, `1d`) and POSIX 5-field cron matcher (`0 8 * * 1-5`) with per-task overlap protection, isolated ephemeral workers, and `HEARTBEAT_OK` alert suppression.
 
 ---
@@ -133,12 +133,13 @@ sequenceDiagram
 - **Mid-Flight Steering, Queue Mode & Warm Process Pool**: Send follow-up text, voice notes, files, or `/steer` while `agy` is working to steer the active turn seamlessly — or switch `/busy queue` to buffer up to 10 follow-up messages for sequential execution.
 - **Multi-Project & Per-Project Permission Isolation**: Manage separate workspaces (`/new`, `/open`, `/projects`, `/delete`, `/reset`), each with its own directory path, `conversation_id`, isolated `permission_preset`, token/duration stats, and pinned status banner (`/pin`).
 - **Proactive Cron & Heartbeat Scheduler (`/schedule`, `/heartbeat`)**: Schedule recurring interval (`30m`, `6h`) or 5-field cron tasks and quiet workspace heartbeats (`HEARTBEAT_OK` suppression) backed by persistent `0600` job stores (`runtime/schedules.json`).
+- **Project Control Plane, Local Bus (`agy-bus`) & System Digest (`/board`, `/digest`)**: Tracks all registered projects in an isolated-by-default SQLite store (`runtime/control_plane.db`), exposes a zero-port `0600` Unix domain socket (`runtime/bus.sock`) with a pure-stdlib `agy-bus` CLI so projects can report heartbeats, send notifications, and self-manage schedules within guardrails (`min_interval=300s`, `max_schedules=5`, `rate_limit=20/hr`), exports a mobile HTML Control Board with 1-tap copyable commands (`/board`), installs self-documenting `.agents/rules/agy-bus.md` rules (`/board init`, `/new --init`), and generates zero-token system digests (`/digest`).
 - **Dynamic Model & Effort Controls**: Auto-discovers available models from `agy models` via `/model` (with refresh) and adjusts reasoning depth via `/effort` (`low` / `medium` / `high`).
 - **Rich Mobile-First Output**: Converts Markdown to Telegram HTML and renders code/diffs/CSVs/directory trees as standalone mobile-friendly HTML documents sent directly in Telegram (`/file -h`, `/dir`, `/export`, `/html`, `[AGY_FILE]`) — zero open local HTTP ports needed.
 - **Voice Interaction (Offline STT + Bilingual TTS)**: Transcribes Telegram voice messages offline via `faster-whisper` and generates spoken audio summaries (`[AGY_VOICE]`) with on-demand playback buttons or auto-send (`/voice`).
 - **One-Tap Setup & Hardened Access Control**: Interactive `./setup.sh` wizard with live token verification and automatic Chat ID detection, **deny-by-default** authorization with **DM pairing** (`gateway.pairing`), bot-token log redaction, crash watchdog (`watchdog.sh`), and macOS LaunchAgent autostart.
 - **Cross-Project Multi-Agent Mesh (`AGY_IPC`)**: Dispatches tasks across registered project directories with cycle detection, `max_hops` limits (`IPC_MAX_HOPS`), UUID `trace_id` propagation, pinned expandable progress cards, and structured audit/span logs (`runtime/ipc.log`, `runtime/traces.jsonl`).
-- **Automated Test Suite**: **200 tests** covering unit logic, scheduler cron/heartbeats, Telegram API resilience & retries, rotating logs, protocol extraction, onboarding setup, DM pairing, deferred restarts, CLI script safety, and live `agy` CLI smoke testing (see [ROADMAP.md](ROADMAP.md)).
+- **Automated Test Suite**: **223 tests** covering unit logic, SQLite Control Plane & rule injection, Unix socket bus & pure-stdlib `agy-bus` CLI, HTML Control Board & zero-token digest, scheduler cron/heartbeats, Telegram API resilience & 429 backoff, 16 MiB stream buffering & HTML masking, persistent same-LAN media streaming & new-window video playback cards, rotating logs, protocol extraction, onboarding setup, DM pairing, deferred restarts, CLI script safety, and live `agy` CLI smoke testing (see [ROADMAP.md](ROADMAP.md)).
 
 ---
 
@@ -227,10 +228,13 @@ To keep the repository clean and prevent runtime data from entering Git history:
 ```text
 agy-telegram/
 ├── runtime/              # Runtime dynamic data directory (gitignored)
+│   ├── bus.sock          # Local 0600 Unix domain socket for agy-bus CLI
+│   ├── control_plane.db  # SQLite Control Plane store (projects, runs, events; 0600)
 │   ├── errors.log        # Dedicated WARNING/ERROR rotating logs (5 MB x 3, 0600)
 │   ├── gateway.log       # Main gateway rotating logs (10 MB x 3, 0600)
 │   ├── gateway.pid       # Gateway process PID file
 │   ├── ipc.log           # Cross-project IPC audit log (auto-rotated)
+│   ├── lan_media_tokens.json # Persistent LAN media capability token store (0600)
 │   ├── schedules.json    # Persistent cron & heartbeat tasks (0600)
 │   ├── traces.jsonl      # Structured OpenTelemetry-style turn, IPC & scheduled spans
 │   ├── watchdog.log      # Watchdog logs
@@ -305,6 +309,14 @@ BUSY_MODE=steer
 SCHEDULER_ENABLED=true
 SCHEDULES_FILE=runtime/schedules.json
 
+# Project Control Plane & Local Unix Socket Bus
+CONTROL_PLANE_DB=runtime/control_plane.db
+BUS_ENABLED=true
+BUS_SOCKET_PATH=runtime/bus.sock
+BUS_MIN_SCHEDULE_INTERVAL=300
+BUS_MAX_SCHEDULES_PER_PROJECT=5
+BUS_RATE_LIMIT_PER_HOUR=20
+
 # Streaming edit throttle interval in seconds (default: 1.0)
 STREAM_THROTTLE_SECONDS=1.0
 
@@ -313,6 +325,13 @@ AGY_TIMEOUT_SECONDS=300
 
 # Default HTML attachment mode (auto | explicit | off)
 HTML_MODE=auto
+
+# Optional same-LAN read-only HTTP Range media server for HTML <video>/<img>/<audio> playback
+LAN_MEDIA_ENABLED=false
+LAN_MEDIA_PORT=8766
+LAN_MEDIA_BIND=0.0.0.0
+# LAN_MEDIA_PUBLIC_HOST=tailscale  # Optional: explicit IP/MagicDNS host or 'tailscale'
+LAN_MEDIA_STORE_FILE=runtime/lan_media_tokens.json
 
 # Logging level (INFO / DEBUG) and runtime file paths
 LOG_LEVEL=INFO
@@ -401,7 +420,7 @@ tail -f -n 50 runtime/watchdog.log
 
 ### Adaptive Slash Menu & Interactive Controls
 
-- **Adaptive Pure-LRU Command Menu**: All 24 commands are registered in the Telegram `/` menu. `/help` stays pinned at position 0, while the most recently used commands automatically float to the top per chat.
+- **Adaptive Pure-LRU Command Menu**: All 26 commands are registered in the Telegram `/` menu. `/help` stays pinned at position 0, while the most recently used commands automatically float to the top per chat.
 - **Pinned Workspace Status Banner (`/pin`)**: Keeps a live pinned status banner at the top of the chat displaying active project, workspace path, model, token totals, uptime, and quick-action buttons (`[ 📊 Status ]`, `[ 📁 Projects ]`, `[ 🪙 Quota ]`, `[ 📖 Help ]`).
 - **Interactive Decision & Action Buttons (`[AGY_ACTIONS]`)**: Renders one-tap inline buttons under responses when `ask_question` or `[AGY_ACTIONS]` blocks are returned.
 - **Expandable Tool Progress (`<blockquote expandable>`)**: Keeps long tool logs compact on mobile while letting you expand details in place.
@@ -431,7 +450,7 @@ tail -f -n 50 runtime/watchdog.log
 | `/status` | Show active project, session stats (turns, tokens, thinking tokens, uptime, duration), and system status | `/status` |
 | `/projects` | List all configured projects and switch workspaces | `/projects` |
 | `/open <name>` | Switch to an existing project and restore its conversation state and stats | `/open myapp` |
-| `/new <name> <path>` | Create a new project (auto-creates missing directories) and set it active | `/new myapp /path/to/myapp` |
+| `/new [--init] <name> <path>` | Create a new project (optionally install `.agents/rules/agy-bus.md` via `--init`) and set it active | `/new --init myapp /path/to/myapp` |
 | `/model <name>` | Switch active model (or `/model refresh` to reload from `agy models`) | `/model gemini-3.8-flash` |
 | `/effort <level>` | Set reasoning effort (`low`, `medium`, `high`) | `/effort high` |
 | `/permissions [preset]` | Switch permission preset (`auto`, `accept-edits`, `plan`, `turbo`); alias `/perm` | `/permissions auto` |
@@ -442,6 +461,8 @@ tail -f -n 50 runtime/watchdog.log
 | `/busy [mode\|clear]` | Configure busy-input policy (`steer` vs `queue`) or clear queued prompts | `/busy queue` |
 | `/schedule` or `/cron` | Create, list, pause, resume, run, or delete recurring background tasks | `/schedule add 30m \| Check tests` |
 | `/heartbeat <spec> \| <prompt>` | Create a quiet workspace health check (`HEARTBEAT_OK` suppresses alert notifications) | `/heartbeat 15m \| Check disk` |
+| `/board [subcommand]` | View Control Board & export HTML dashboard, pause/resume/stop projects, set roles, or install `agy-bus` rules (`init`) | `/board` or `/board pause news` |
+| `/digest [hours\|schedule\|off]` | Generate a zero-token System Digest or schedule recurring system reports | `/digest` or `/digest schedule 0 9 * * *` |
 | `/logs` or `/traces` | Inspect recent `runtime/errors.log` warnings/errors or `runtime/traces.jsonl` spans inline | `/logs` or `/traces 20` |
 | `/stop` | Interrupt the active `agy` subprocess and clear any queued prompts | `/stop` |
 | `/reset` | Clear `conversation_id` and reset turn/token counters for the active project | `/reset` |
@@ -461,13 +482,13 @@ When using `/file -h <path>`, the gateway selects a renderer based on file exten
 
 - **First-Turn Full Prompt + Compact Follow-Up Reminder**: When starting a fresh session (or after `/reset`), the gateway injects the complete output protocol guide once, then prepends only a compact single-line protocol reminder on warm/resumed turns to eliminate 7 KB per-turn token bloat. Supports overrides via `AGY_SYSTEM_PROMPT` or `AGY_SYSTEM_PROMPT_FILE` in `.env`.
 - **Mid-Flight Steering**: Sending a regular message, voice note, file, or `/steer <instruction>` while `agy` is running injects guidance via `stream-json` `stdin`, freezes the previous progress message, opens a new progress reply under your steering message, and sends a single consolidated final report upon completion.
-- **Direct Standalone HTML Export (`[AGY_FILE]`)**:
+- **File-First Standalone HTML Export (`[AGY_FILE]`)**: For long or rich HTML reports, `agy` is instructed to write the `.html` document directly to disk (e.g., `runtime/artifacts/report.html`) and emit ONLY the workspace path inside `[AGY_FILE]` (while masking in-flight HTML tags during live streaming and collapsing auto-exported reports into a concise single-message summary + `.html` attachment):
   ```text
   [AGY_FILE]
   filename: diff_report.html      # Optional (default: report.html)
   title: Code Diff Report         # Optional (default: agy Response)
   ---
-  <Standalone HTML content or workspace HTML file path>
+  runtime/artifacts/diff_report.html
   [END_AGY_FILE]
   ```
 
@@ -486,11 +507,16 @@ Each Python module is single-purpose and supports standalone CLI verification:
 - `gateway/media_handlers.py` (`python -m gateway.media_handlers`): Voice/audio and document/photo/video/animation/video-note download handlers (with 20 MB Bot API size guard) and mid-flight steering routing.
 - `gateway/commands.py` (`python -m gateway.commands`): Slash command handlers and inline callback query routing.
 - `gateway/dir_tree.py` (`python -m gateway.dir_tree`): Recursive workspace directory scanner and interactive HTML file tree generator.
-- `gateway/file_renderers.py` (`python -m gateway.file_renderers`): Multi-format standalone HTML renderers for `/file -h`.
+- `gateway/file_renderers.py` (`python -m gateway.file_renderers`): Multi-format standalone HTML renderers for `/file -h` and media/3D preview cards (`render_media_preview_html`).
+- `gateway/lan_media.py` (`python -m gateway.lan_media --self-test`): Opt-in (`LAN_MEDIA_ENABLED=true`) read-only, token-scoped same-LAN / Tailscale HTTP server with HTTP `206 Range` streaming, `?download=1` attachment downloads, `OPTIONS` CORS preflight, optional `LAN_MEDIA_PUBLIC_HOST` (`tailscale` auto-detection or explicit IP/MagicDNS host), and persistent `0600` token mapping (`runtime/lan_media_tokens.json`) for HTML `<video>` / `<img>` / `<audio>` playback and new-window browser playback.
 - `gateway/message_formatter.py` (`python -m gateway.message_formatter`): Markdown-to-Telegram-HTML conversion, protocol block extractors (`[AGY_FILE]`, `[AGY_ACTIONS]`, `[AGY_VOICE]`), spoken summary distillation, and standalone HTML report generation.
 - `gateway/agy_bridge.py` (`python -m gateway.agy_bridge "<prompt>"`): Asynchronous `agy` subprocess manager, `stream-json` bidirectional streaming, keep-alive process pooling, follow-up prompt deduplication, and steering injection.
 - `gateway/ipc_router.py` (`python -m gateway.ipc_router`): Cross-project `[AGY_IPC]` message parsing, cycle/max-hop guardrails, multi-hop forwarding, and auto-rotated `runtime/ipc.log` + `runtime/traces.jsonl` span logging.
 - `gateway/scheduler.py` (`python -m gateway.scheduler --self-test`): Proactive interval/5-field cron & `HEARTBEAT_OK` task scheduler with overlap guards and `0600` persistence (`runtime/schedules.json`).
+- `gateway/control_plane.py` (`python -m gateway.control_plane --help`): SQLite Control Plane (`runtime/control_plane.db`, `0600`) tracking project lifecycle (`active`/`paused`/`stopped`), `isolated`/`mesh` modes, live heartbeats, scheduled runs, event logs, and `.agents/rules/agy-bus.md` rule installation.
+- `gateway/bus_server.py`: Async `0600` Unix domain socket RPC server (`runtime/bus.sock`) enforcing project isolation, rate limits, and self-scheduling guardrails.
+- `gateway/bus_cli.py` & `./agy-bus`: Pure-stdlib CLI (`ping`, `whoami`, `status`, `heartbeat`, `notify`, `schedule`) symlinked to `~/.local/bin/agy-bus`.
+- `gateway/board_renderer.py`: Mobile-first standalone HTML Control Board generator (with 1-tap copy commands) and zero-token System Digest formatter.
 - `gateway/voice_tts.py` (`python -m gateway.voice_tts`): Dynamic bilingual TTS synthesis (`edge-tts` + offline fallback) and OGG Opus conversion.
 - `gateway/telegram_client.py` (`python -m gateway.telegram_client`): Async Telegram Bot API client with retries, HTML fallback, multipart uploads, and polling error propagation for backoff.
 - `gateway/bot.py`: Core orchestrator with per-chat locking, 409 conflict backoff, streaming progress updates, steering rotation, and exports.
@@ -513,20 +539,24 @@ conda run -n agy-telegram pytest -v
 ./venv/bin/pytest -v
 ```
 
-Test coverage (**200 tests** across 17 test modules):
-- `tests/test_config.py`: Configuration loading, token validation, deny-by-default chat whitelist, default runtime paths, busy/scheduler config, and system prompt overrides.
+Test coverage (**224 tests** across 21 test modules):
+- `tests/test_config.py`: Configuration loading, token validation, deny-by-default chat whitelist, default runtime paths, busy/scheduler/LAN media config, and system prompt overrides.
 - `tests/test_pairing.py`: DM pairing code lifecycle, expiration, atomic `0600` persistence, revocation, and CLI commands.
 - `tests/test_setup_helper.py`: Telegram `getMe` verification, `getUpdates` Chat ID auto-detection, `.env` rendering/permissions (`0600`), and interactive onboarding flow.
 - `tests/test_session_manager.py`: Session CRUD, persistence, legacy migration, token/duration stats, and LRU command tracking.
 - `tests/test_ui_keyboards.py`: Project switchers, dynamic `agy models` parsing and fallback discovery, effort and permission keyboards, and adaptive LRU menus.
 - `tests/test_message_formatter.py`: HTML escaping, Markdown-to-HTML conversion, protocol extraction (`[AGY_FILE]`, `[AGY_ACTIONS]`, `[AGY_VOICE]`), spoken summary distillation, and mobile-responsive HTML exports.
 - `tests/test_dir_tree.py`: Directory tree scanning and interactive HTML navigator generation.
-- `tests/test_file_renderers.py`: Syntax highlighting, Markdown, diff/patch, CSV table rendering, and binary fallback.
+- `tests/test_file_renderers.py`: Syntax highlighting, Markdown, diff/patch, CSV table rendering, binary fallback, and mobile media/3D preview cards.
+- `tests/test_lan_media.py`: Token-scoped same-LAN HTTP server, `206 Partial Content` Range streaming, LRU eviction, restart token persistence, `?download=1` / `OPTIONS` headers, Tailscale `public_host` auto-detection & `{tailscale_ip}` placeholder, external URL building, and MIME mapping.
 - `tests/test_agy_bridge.py`: Command construction, `stream-json` parsing, keep-alive process pooling, `steer()`, and project switching.
 - `tests/test_telegram_client.py`: API calls, HTML fallback, multipart uploads, voice downloads, and emoji reactions.
 - `tests/test_bot.py`: Slash command routing, unauthorized chat blocking, streaming pipeline, mid-flight steering rotation, voice/document handlers, TTS auto-send, and network error resilience.
 - `tests/test_ipc_router.py`: `[AGY_IPC]` parsing, cycle & `max_hops` guardrails, envelope generation, pinned card formatting, and JSONL trace logging.
 - `tests/test_scheduler.py`: Interval and 5-field cron parsing, `HEARTBEAT_OK` quiet suppression, `0600` persistence, overlap protection, and async dispatch.
+- `tests/test_control_plane.py`: SQLite Control Plane registration, cwd matching, session sync preservation, event/run aggregation, and `.agents/rules/agy-bus.md` installation.
+- `tests/test_bus_server_and_cli.py`: Local `0600` Unix socket RPC roundtrips, pure-stdlib `agy-bus` CLI execution, rate limits, cross-project schedule isolation, and minimum-interval guardrails.
+- `tests/test_board_and_digest.py`: XSS-safe HTML Control Board generation, `/new --init`, `/board pause|stop|role`, and zero-token `/digest` scheduling/execution.
 - `tests/test_transcriber.py`: `faster-whisper` singleton caching and async audio transcription.
 - `tests/test_voice_tts.py`: Bilingual TTS synthesis and OGG Opus output.
 - `tests/test_restart_script.py`: `restart.sh` `--help`, `--status` alias, and unknown-flag rejection checks.

@@ -38,6 +38,7 @@ class ChatSession:
     html_mode: str = "auto"  # "auto" | "explicit" | "off"
     busy_mode: str = "steer"  # "steer" | "queue"
     pending_voice_data: Dict[str, Dict[str, str]] = field(default_factory=dict)
+    pending_file_downloads: Dict[str, Dict[str, str]] = field(default_factory=dict)
 
     @property
     def conversation_id(self) -> Optional[str]:
@@ -93,6 +94,7 @@ class ChatSession:
             "html_mode": self.html_mode,
             "busy_mode": self.busy_mode,
             "pending_voice_data": dict(list(self.pending_voice_data.items())[-100:]),
+            "pending_file_downloads": dict(list(self.pending_file_downloads.items())[-50:]),
         }
 
     @classmethod
@@ -142,6 +144,7 @@ class ChatSession:
             html_mode=data.get("html_mode", "auto"),
             busy_mode=SessionManager.normalize_busy_mode(data.get("busy_mode")),
             pending_voice_data=data.get("pending_voice_data", {}),
+            pending_file_downloads=data.get("pending_file_downloads", {}),
         )
 
 
@@ -484,6 +487,27 @@ class SessionManager:
         if voice_id in session.pending_voice_data:
             session.pending_voice_data[voice_id]["audio_path"] = audio_path
             self.save()
+
+    def record_file_download(
+        self,
+        chat_id: int,
+        dl_id: str,
+        file_path: str,
+        filename: str = "",
+    ) -> None:
+        """Store a downloadable workspace file path keyed by short inline callback ID."""
+        session = self.get_session(chat_id)
+        session.pending_file_downloads[dl_id] = {
+            "path": file_path,
+            "name": filename or Path(file_path).name,
+            "created_at": time.time(),
+        }
+        if len(session.pending_file_downloads) > 50:
+            keys = list(session.pending_file_downloads.keys())
+            for old_key in keys[:-50]:
+                session.pending_file_downloads.pop(old_key, None)
+        session.last_active_at = time.time()
+        self.save()
 
     def set_busy(self, chat_id: int, is_busy: bool) -> None:
         """Set whether chat currently has a running task."""

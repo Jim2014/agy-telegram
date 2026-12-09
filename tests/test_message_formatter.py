@@ -671,6 +671,139 @@ def test_extract_protocol_blocks_with_inline_protocol_mentions():
     assert "模块 B：提升了 `[AGY_FILE]`" in cleaned_actions
 
 
+def test_format_streaming_masks_protocol_and_raw_html():
+    # 1. In-flight unclosed [AGY_FILE] with raw HTML is masked instead of flooding preview
+    stream_partial = (
+        "Checking **DemoApp** runtime.\n\n"
+        "[AGY_FILE]\nfilename: demoapp.html\n---\n"
+        "<!DOCTYPE html><html><body><div class=\"card\"><ul><li>Long HTML body"
+    )
+    rendered = format_streaming_message(["✅ view_file"], stream_partial)
+    assert "Checking <b>DemoApp</b> runtime." in rendered
+    assert "Generating standalone HTML report attachment" in rendered
+    assert "<div class=" not in rendered
+    assert "<li>" not in rendered
+
+    # 2. Direct unlabelled raw HTML streamed mid-turn is also masked cleanly
+    raw_partial = (
+        "Summary below:\n\n"
+        "<div class=\"card\">\n"
+        "  <div class=\"card-title\">Status</div>\n"
+        "  <ul>\n    <li>Global default</li>\n"
+    )
+    rendered_raw = format_streaming_message([], raw_partial)
+    assert "Generating standalone HTML document" in rendered_raw
+    assert "<div class=" not in rendered_raw
+    assert "Global default" not in rendered_raw
+
+
+def test_unclosed_agy_file_backticks_and_auto_preview(tmp_path):
+    from gateway.message_formatter import build_auto_export_preview, looks_like_raw_html_document
+
+    # 1. Recover truncated unclosed [AGY_FILE] block without mistaking inline `[AGY_FILE]` prose
+    truncated = (
+        "Here is the summary covering `[AGY_FILE]` behavior.\n\n"
+        "[AGY_FILE]\nfilename: cut_report.html\ntitle: Cut Report\n---\n"
+        "<!DOCTYPE html><html><body><h1>Partial</h1>"
+    )
+    cleaned, blocks = extract_agy_file_blocks(truncated)
+    assert len(blocks) == 1
+    assert blocks[0].filename == "cut_report.html"
+    assert blocks[0].mode == "html"
+    assert cleaned == "Here is the summary covering `[AGY_FILE]` behavior."
+
+    # 2. Backtick-wrapped file path inside [AGY_FILE] still resolves as 'path' mode
+    html_file = tmp_path / "runtime" / "artifacts" / "demo.html"
+    html_file.parent.mkdir(parents=True, exist_ok=True)
+    html_file.write_text("<h1>Disk HTML</h1>", encoding="utf-8")
+    b_path = parse_agy_file_block("title: Disk Report\n---\n`runtime/artifacts/demo.html`\n")
+    assert b_path.mode == "path"
+    rendered, err = render_agy_file(b_path, base_dir=str(tmp_path))
+    assert err is None and "Disk HTML" in rendered
+
+    # 3. build_auto_export_preview condenses both raw HTML and long Markdown cleanly
+    long_html = "<!DOCTYPE html><html><head><title>DemoApp Audit</title></head><body><div class='card'><ul><li>Line</li></ul>" * 20 + "</div></body></html>"
+    assert looks_like_raw_html_document(long_html) is True
+    html_prev = build_auto_export_preview(long_html, "report_demoapp.html")
+    assert len(html_prev) < 700
+    assert "<div class" not in html_prev
+    assert "DemoApp Audit" in html_prev
+
+    long_md = ("### Finding Section\nDetails about the workspace changes.\n\n") * 60
+    md_prev = build_auto_export_preview(long_md, "report_demoapp.html")
+    assert len(md_prev) < 1200
+    assert "full report attached below" in md_prev
+
+
+def test_render_agy_file_media_preview_avoids_ext_html_and_preserves_binary(tmp_path):
+    mp4 = tmp_path / "renders" / "model_spin.mp4"
+    mp4.parent.mkdir(parents=True)
+    mp4.write_bytes(b"\x00\x00\x00\x20ftypisom\xff\xfe\xfd")
+
+    raw_block = """[AGY_FILE]
+title: 3D Render Video
+---
+renders/model_spin.mp4
+[END_AGY_FILE]"""
+    cleaned, blocks = extract_agy_file_blocks(raw_block)
+    assert cleaned == ""
+    assert len(blocks) == 1
+    blk = blocks[0]
+    assert blk.mode == "path"
+
+    html_out, err = render_agy_file(
+        blk,
+        base_dir=str(tmp_path),
+        metadata={"project": "3d-model"},
+        lan_url_resolver=lambda p: f"http://192.168.1.10:8766/m/tok/{p.name}",
+    )
+    assert err is None
+    assert blk.is_media_preview is True
+    # Filename is rewritten from model_spin.mp4.html -> model_spin_preview.html
+    assert blk.filename == "model_spin_preview.html"
+    assert blk.source_rel_path == "renders/model_spin.mp4"
+    assert '<source src="http://192.168.1.10:8766/m/tok/model_spin.mp4" type="video/mp4" />' in html_out
+    assert "Play Video in New Window (LAN)" in html_out
+    assert 'target="_blank"' in html_out
+    assert "/file renders/model_spin.mp4" in html_out
+    # Must NEVER contain UTF-8 replacement characters from reading binary bytes as text
+    assert "\ufffd" not in html_out
+
+
+def test_render_agy_file_rewrites_html_media_links_and_adds_file_footer(tmp_path):
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    mp4 = out_dir / "turntable.mp4"
+    mp4.write_bytes(b"MP4")
+    png = out_dir / "wireframe.png"
+    png.write_bytes(b"PNG")
+    report = out_dir / "summary.html"
+    report.write_text(
+        "<!DOCTYPE html><html><body>"
+        "<video controls src=\"turntable.mp4\"></video>"
+        "<img src=\"wireframe.png\" />"
+        "</body></html>",
+        encoding="utf-8",
+    )
+
+    blk = parse_agy_file_block("title: Summary\n---\nout/summary.html")
+    html_out, err = render_agy_file(
+        blk,
+        base_dir=str(tmp_path),
+        lan_url_resolver=lambda p: f"http://192.168.1.10:8766/m/abc/{p.name}",
+    )
+    assert err is None
+    assert blk.is_media_preview is False
+    assert 'src="http://192.168.1.10:8766/m/abc/turntable.mp4"' in html_out
+    assert 'href="http://192.168.1.10:8766/m/abc/turntable.mp4" target="_blank" rel="noopener noreferrer"' in html_out
+    assert "Open Video in New Window (LAN)" in html_out
+    assert "turntable.mp4?download=1" in html_out
+    assert 'src="http://192.168.1.10:8766/m/abc/wireframe.png"' in html_out
+    assert "🌐 Open on LAN" in html_out
+    assert "/file out/turntable.mp4" in html_out
+    assert "/file out/wireframe.png" in html_out
+
+
 
 
 

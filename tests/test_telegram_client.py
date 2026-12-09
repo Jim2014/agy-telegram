@@ -460,6 +460,81 @@ async def test_telegram_client_blank_httpx_error_logging_and_idempotent_retry(mo
     await client.close()
 
 
+@pytest.mark.asyncio
+async def test_telegram_client_429_rate_limit_fast_abort_vs_retry(monkeypatch):
+    from unittest.mock import AsyncMock
+    import gateway.telegram_client as tc_mod
+
+    sleep_mock = AsyncMock()
+    monkeypatch.setattr(tc_mod.asyncio, "sleep", sleep_mock)
+    client = TelegramClient("12345:TESTTOKEN")
+    mock_client = httpx.AsyncClient()
+    client._client = mock_client
+
+    # 1. Large 429 retry_after (196s) on non-blocking editMessageText fails fast without sleeping 196s
+    async def mock_post_large_429(url, **kwargs):
+        req = httpx.Request("POST", url)
+        return httpx.Response(
+            429,
+            json={"ok": False, "error_code": 429, "description": "Too Many Requests", "parameters": {"retry_after": 196}},
+            request=req,
+        )
+
+    monkeypatch.setattr(mock_client, "post", mock_post_large_429)
+    with pytest.raises(TelegramAPIError) as exc_info:
+        await client._post("editMessageText", {"chat_id": 100, "message_id": 1, "text": "x"})
+    assert exc_info.value.error_code == 429
+    assert exc_info.value.retry_after == 196.0
+    sleep_mock.assert_not_awaited()
+
+    # 2. Small 429 retry_after (1s) waits once and succeeds on retry
+    attempts = 0
+
+    async def mock_post_small_429(url, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        req = httpx.Request("POST", url)
+        if attempts == 1:
+            return httpx.Response(
+                429,
+                json={"ok": False, "error_code": 429, "description": "Too Many Requests", "parameters": {"retry_after": 1}},
+                request=req,
+            )
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 55}}, request=req)
+
+    monkeypatch.setattr(mock_client, "post", mock_post_small_429)
+    res = await client._post("sendMessage", {"chat_id": 100, "text": "ok"})
+    assert res["message_id"] == 55
+    assert attempts == 2
+    sleep_mock.assert_awaited_once_with(1.0)
+
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_telegram_client_send_document_media_mime_types(monkeypatch):
+    client = TelegramClient("12345:TESTTOKEN")
+    sent_mimes = []
+
+    async def mock_post(url, **kwargs):
+        req = httpx.Request("POST", url)
+        files = kwargs.get("files", {})
+        if "document" in files:
+            sent_mimes.append(files["document"][2])
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}}, request=req)
+
+    mock_client = httpx.AsyncClient()
+    monkeypatch.setattr(mock_client, "post", mock_post)
+    client._client = mock_client
+
+    await client.send_document(100, b"mp4", filename="video.mp4")
+    await client.send_document(100, b"glb", filename="mesh.glb")
+    await client.send_document(100, "<html></html>", filename="preview.html")
+
+    assert sent_mimes == ["video/mp4", "model/gltf-binary", "text/html"]
+    await client.close()
+
+
 
 
 

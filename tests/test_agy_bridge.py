@@ -864,5 +864,89 @@ async def test_permission_preset_flags_and_warm_reuse_invalidation(monkeypatch, 
     await bridge.stop()
 
 
+@pytest.mark.asyncio
+async def test_subprocess_stream_limit_large_line_and_reader_error_recovery(monkeypatch):
+    from gateway.agy_bridge import SUBPROCESS_STREAM_LIMIT
+
+    assert SUBPROCESS_STREAM_LIMIT >= 16 * 1024 * 1024
+
+    # 1. Verify asyncio.StreamReader with SUBPROCESS_STREAM_LIMIT parses a >100 KiB JSON line cleanly
+    big_html = "<div>" + ("x" * 120_000) + "</div>"
+    big_line = (
+        json.dumps({"event": "result", "result": {"conversation_id": "conv-big", "status": "SUCCESS", "response": big_html}})
+        + "\n"
+    ).encode("utf-8")
+
+    real_reader = asyncio.StreamReader(limit=SUBPROCESS_STREAM_LIMIT)
+    real_reader.feed_data(big_line)
+    real_reader.feed_eof()
+
+    captured_exec_kwargs = {}
+
+    class MockStdin:
+        def write(self, data): pass
+        async def drain(self): pass
+        def is_closing(self): return False
+        def close(self): pass
+
+    class MockErrStream:
+        async def read(self): return b""
+
+    class MockLargeProc:
+        def __init__(self):
+            self.pid = 777
+            self.returncode = 0
+            self.stdin = MockStdin()
+            self.stdout = real_reader
+            self.stderr = MockErrStream()
+        async def wait(self): return 0
+        def terminate(self): pass
+        def kill(self): pass
+
+    async def mock_exec_large(*args, **kwargs):
+        captured_exec_kwargs.update(kwargs)
+        return MockLargeProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", mock_exec_large)
+    bridge = AgyBridge(agy_bin="/usr/bin/agy", keep_alive=True)
+    events = [ev async for ev in bridge.run_streaming("huge html")]
+    assert captured_exec_kwargs["limit"] == SUBPROCESS_STREAM_LIMIT
+    assert events[-1].type == "result"
+    assert len(events[-1].response) > 100_000
+
+    # 2. If stdout reader still hits ValueError, run_streaming yields error & terminates without hanging
+    class BrokenStdout:
+        async def readline(self):
+            raise ValueError("Separator is found, but chunk is longer than limit")
+
+    class BrokenProc:
+        def __init__(self):
+            self.pid = 888
+            self.returncode = None
+            self.stdin = MockStdin()
+            self.stdout = BrokenStdout()
+            self.stderr = MockErrStream()
+            self.terminated = False
+        def terminate(self):
+            self.terminated = True
+            self.returncode = -15
+        def kill(self):
+            self.returncode = -9
+        async def wait(self):
+            return self.returncode
+
+    broken_proc = BrokenProc()
+
+    async def mock_exec_broken(*args, **kwargs):
+        return broken_proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", mock_exec_broken)
+    bridge2 = AgyBridge(agy_bin="/usr/bin/agy", keep_alive=True)
+    err_events = [ev async for ev in bridge2.run_streaming("broken chunk")]
+    assert err_events[-1].type == "error"
+    assert "ValueError" in err_events[-1].response
+    assert broken_proc.terminated is True
+
+
 
 

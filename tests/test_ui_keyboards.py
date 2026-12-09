@@ -33,7 +33,8 @@ def test_build_projects_keyboard_with_items():
     assert any(b["callback_data"] == "status" for b in bottom_row)
 
 
-def test_build_model_keyboard():
+def test_build_model_keyboard(monkeypatch):
+    monkeypatch.setattr("gateway.ui_keyboards._CACHED_MODELS", None)
     text, markup = build_model_keyboard("gemini-3.8-flash", "high")
     assert "Model & Reasoning Configuration" in text
     assert "gemini-3.8-flash" in text

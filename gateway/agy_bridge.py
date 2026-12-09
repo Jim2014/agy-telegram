@@ -16,6 +16,9 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+# Override asyncio's 64 KiB default StreamReader line limit for large stream-json result lines
+SUBPROCESS_STREAM_LIMIT = 16 * 1024 * 1024
+
 _EFFORT_SUFFIX_RE = re.compile(r"-(low|medium|high|xhigh|max)$", re.IGNORECASE)
 
 
@@ -214,7 +217,14 @@ class AgyBridge:
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            logger.warning("Stdout reader encountered error: %s", e)
+            logger.warning("Stdout reader encountered error (%s): %s", type(e).__name__, e)
+            await self._event_queue.put(
+                AgyEvent(
+                    type="error",
+                    status="ERROR",
+                    response=f"Stream reader error ({type(e).__name__}): {e}",
+                )
+            )
         finally:
             await self._event_queue.put(None)
 
@@ -342,6 +352,7 @@ class AgyBridge:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     cwd=effective_dir,
+                    limit=SUBPROCESS_STREAM_LIMIT,
                 )
                 self._current_process = process
                 self._current_conv_id = conversation_id
@@ -415,6 +426,20 @@ class AgyBridge:
                             else:
                                 self._start_idle_timer()
                         break
+                elif event.type == "error":
+                    yield event
+                    got_result = True
+                    if process.returncode is None:
+                        try:
+                            process.terminate()
+                            await asyncio.wait_for(process.wait(), timeout=2.0)
+                        except asyncio.TimeoutError:
+                            process.kill()
+                            await process.wait()
+                        except Exception:
+                            pass
+                    self._current_process = None
+                    break
                 else:
                     yield event
 
@@ -601,6 +626,7 @@ class AgyBridge:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=working_dir,
+            limit=SUBPROCESS_STREAM_LIMIT,
         )
 
         if process.stdin:

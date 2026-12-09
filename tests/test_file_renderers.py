@@ -104,3 +104,54 @@ def test_render_binary_file_returns_false(tmp_path):
     assert is_conv is False
     assert html_out == ""
     assert out_name == "logo.png"
+
+
+def test_classify_media_kind_and_render_media_preview_html(tmp_path):
+    from gateway.file_renderers import classify_media_kind, render_media_preview_html
+
+    mp4 = tmp_path / "turntable.mp4"
+    mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+    assert classify_media_kind(mp4) == "video"
+
+    glb = tmp_path / "mesh.glb"
+    glb.write_bytes(b"glTF\x02\x00\x00\x00")
+    assert classify_media_kind(glb) == "3d"
+
+    png = tmp_path / "render.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+    assert classify_media_kind(png) == "image"
+
+    # 1. Video preview puts prominent target="_blank" new-window LAN playback button above inline player + /file command
+    vid_html = render_media_preview_html(
+        target_file=mp4,
+        rel_path="renders/turntable.mp4",
+        project_name="3d-model",
+        lan_url="http://192.168.1.50:8766/m/deadbeef/turntable.mp4",
+    )
+    assert '<video controls playsinline webkit-playsinline preload="metadata"' in vid_html
+    assert '<source src="http://192.168.1.50:8766/m/deadbeef/turntable.mp4" type="video/mp4" />' in vid_html
+    assert 'href="http://192.168.1.50:8766/m/deadbeef/turntable.mp4" target="_blank" rel="noopener noreferrer"' in vid_html
+    assert "Play Video in New Window (LAN)" in vid_html
+    assert "turntable.mp4?download=1" in vid_html
+    assert "/file renders/turntable.mp4" in vid_html
+    assert "showOfflineFallback()" in vid_html
+
+    # 2. Small PNG embeds inline data:image/png;base64 even without LAN URL
+    img_html = render_media_preview_html(
+        target_file=png,
+        rel_path="renders/render.png",
+        project_name="3d-model",
+        lan_url=None,
+    )
+    assert "data:image/png;base64," in img_html
+    assert "/file renders/render.png" in img_html
+
+    # 3. 3D asset card renders cleanly with type badge and /file command
+    mesh_html = render_media_preview_html(
+        target_file=glb,
+        rel_path="exports/mesh.glb",
+        project_name="3d-model",
+        lan_url=None,
+    )
+    assert "GLB · 3D Asset" in mesh_html
+    assert "/file exports/mesh.glb" in mesh_html
