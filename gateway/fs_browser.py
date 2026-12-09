@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 
 IGNORED_DIR_NAMES: Set[str] = {
@@ -48,20 +48,44 @@ SKIP_PATH_FRAGMENTS: tuple[str, ...] = (
 )
 
 
-def _normalize_registered_paths(registered_paths: Optional[Iterable[str]]) -> Set[str]:
-    """Resolve registered project paths to canonical strings for fast lookup."""
-    out: Set[str] = set()
+def _normalize_registered_paths(
+    registered_paths: Optional[Iterable[str]],
+) -> Tuple[Set[str], Set[Tuple[int, int]]]:
+    """Resolve registered project paths and their (st_dev, st_ino) identities."""
+    paths_out: Set[str] = set()
+    inodes_out: Set[Tuple[int, int]] = set()
     if not registered_paths:
-        return out
+        return paths_out, inodes_out
     for raw in registered_paths:
         val = (raw or "").strip()
         if not val:
             continue
         try:
-            out.add(str(Path(val).expanduser().resolve()))
+            resolved = Path(val).expanduser().resolve()
+            paths_out.add(str(resolved))
+            st = os.stat(resolved)
+            inodes_out.add((st.st_dev, st.st_ino))
         except Exception:
-            out.add(val)
-    return out
+            paths_out.add(val)
+    return paths_out, inodes_out
+
+
+def _is_registered_dir(
+    path: Path,
+    registered_paths: Set[str],
+    registered_inodes: Set[Tuple[int, int]],
+) -> bool:
+    """Return True if path matches any registered project by path or filesystem identity."""
+    if str(path) in registered_paths:
+        return True
+    if registered_inodes:
+        try:
+            st = os.stat(path)
+            if (st.st_dev, st.st_ino) in registered_inodes:
+                return True
+        except OSError:
+            pass
+    return False
 
 
 def _is_git_dir(path: Path) -> bool:
@@ -84,17 +108,18 @@ def _should_skip_dir(name: str, query: str = "", include_hidden: bool = False) -
 
 def _dir_entry(
     path: Path,
-    registered_set: Set[str],
+    registered_matcher: Tuple[Set[str], Set[Tuple[int, int]]],
     base_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Build a serializable directory metadata dictionary."""
     resolved_str = str(path)
+    reg_paths, reg_inodes = registered_matcher
     entry: Dict[str, Any] = {
         "name": path.name or resolved_str,
         "path": resolved_str,
         "parent": str(path.parent),
         "is_git": _is_git_dir(path),
-        "is_registered": resolved_str in registered_set,
+        "is_registered": _is_registered_dir(path, reg_paths, reg_inodes),
     }
     if base_root is not None:
         try:

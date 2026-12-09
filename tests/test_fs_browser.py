@@ -44,6 +44,13 @@ def test_list_directories_filters_ignored_and_marks_git_and_registered(tmp_path:
     filtered = fs_browser.list_directories(str(tmp_path), query="alp")
     assert [d["name"] for d in filtered["dirs"]] == ["alpha"]
 
+    # Symlink / alias pointing to the same directory still matches is_registered via (st_dev, st_ino)
+    alias = tmp_path / "beta-alias"
+    alias.symlink_to(beta)
+    res_alias = fs_browser.list_directories(str(tmp_path), registered_paths=[str(alias)])
+    by_name_alias = {d["name"]: d for d in res_alias["dirs"]}
+    assert by_name_alias["beta"]["is_registered"] is True
+
     missing = fs_browser.list_directories(str(tmp_path / "does-not-exist"))
     assert missing["ok"] is False
 
