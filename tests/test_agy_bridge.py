@@ -948,5 +948,69 @@ async def test_subprocess_stream_limit_large_line_and_reader_error_recovery(monk
     assert broken_proc.terminated is True
 
 
+@pytest.mark.asyncio
+async def test_active_tool_extends_timeout_without_premature_kill(monkeypatch):
+    """Long-running ACTIVE tool calls must extend wait timeout instead of killing at base timeout_seconds."""
+
+    class MockStdin:
+        def write(self, data):
+            pass
+        async def drain(self):
+            pass
+        def close(self):
+            pass
+        def is_closing(self):
+            return False
+
+    class DelayedToolStdout:
+        def __init__(self):
+            self.step = 0
+
+        async def readline(self):
+            self.step += 1
+            if self.step == 1:
+                return b'{"event":"step_update","step_update":{"step_type":"tool","step_index":0,"tool_name":"run_command","state":"ACTIVE"}}\n'
+            if self.step == 2:
+                # Exceeds base timeout_seconds=0.2s, but well within extended 6x (1.2s) tool timeout
+                await asyncio.sleep(0.35)
+                return b'{"event":"step_update","step_update":{"step_type":"tool","step_index":0,"tool_name":"run_command","state":"DONE"}}\n'
+            if self.step == 3:
+                return b'{"event":"result","result":{"status":"SUCCESS","response":"Disk scan finished"}}\n'
+            return b""
+
+    class MockErrStream:
+        async def readline(self):
+            return b""
+        async def read(self):
+            return b""
+
+    class MockProc:
+        def __init__(self):
+            self.pid = 999
+            self.returncode = None
+            self.stdin = MockStdin()
+            self.stdout = DelayedToolStdout()
+            self.stderr = MockErrStream()
+        def terminate(self):
+            self.returncode = -15
+        def kill(self):
+            self.returncode = -9
+        async def wait(self):
+            if self.returncode is None:
+                self.returncode = 0
+            return self.returncode
+
+    proc = MockProc()
+
+    async def mock_exec(*args, **kwargs):
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", mock_exec)
+    bridge = AgyBridge(agy_bin="/usr/bin/agy", keep_alive=False, timeout_seconds=0.2)
+    events = [ev async for ev in bridge.run_streaming("scan disk")]
+    assert events[-1].type == "result"
+    assert events[-1].response == "Disk scan finished"
+
+
 
 

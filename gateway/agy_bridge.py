@@ -393,15 +393,39 @@ class AgyBridge:
                 await process.stdin.drain()
 
         got_result = False
+        active_tool_steps: set[int] = set()
+        in_active_tool = False
+        effective_timeout = self.timeout_seconds
         try:
             # Stream events from dedicated event queue
             while True:
+                if in_active_tool and process.returncode is None:
+                    effective_timeout = (
+                        max(self.timeout_seconds * 6, 1800)
+                        if self.timeout_seconds >= 60
+                        else self.timeout_seconds * 6
+                    )
+                else:
+                    effective_timeout = self.timeout_seconds
                 event = await asyncio.wait_for(
                     self._event_queue.get(),
-                    timeout=self.timeout_seconds,
+                    timeout=effective_timeout,
                 )
                 if event is None:
                     break
+                if event.type in ("tool", "tool_call"):
+                    tstate = (event.tool_state or "").upper()
+                    if tstate == "ACTIVE":
+                        if event.step_index is not None:
+                            active_tool_steps.add(event.step_index)
+                        in_active_tool = True
+                    elif tstate:
+                        if event.step_index is not None:
+                            active_tool_steps.discard(event.step_index)
+                        in_active_tool = bool(active_tool_steps)
+                elif event.type in ("text_delta", "result", "error"):
+                    active_tool_steps.clear()
+                    in_active_tool = False
 
                 if event.type == "result":
                     got_result = True
@@ -469,12 +493,12 @@ class AgyBridge:
                         )
 
         except asyncio.TimeoutError:
-            logger.error("agy process timed out after %d seconds", self.timeout_seconds)
+            logger.error("agy process timed out after %d seconds", effective_timeout)
             await self.stop()
             yield AgyEvent(
                 type="error",
                 status="TIMEOUT",
-                response=f"⏱ agy process timed out after {self.timeout_seconds} seconds.",
+                response=f"⏱ agy process timed out after {effective_timeout} seconds.",
             )
         except asyncio.CancelledError:
             logger.info("agy streaming task was cancelled")
