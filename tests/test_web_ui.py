@@ -1218,3 +1218,30 @@ async def test_web_ui_chat_history_busy_is_per_project(web_bot, tmp_path):
         web_bot.core._busy_projects.discard(pkey_demo)
         web_bot.session_manager.set_busy(100, False)
         await web_bot.web_ui.stop()
+
+
+def test_web_ui_template_markdown_table_rendering():
+    import shutil
+    import subprocess
+    from gateway.web_ui_template import render_web_ui_spa
+
+    html = render_web_ui_spa(auth_required=False)
+    assert "-(2,)" not in html
+    assert 's.includes("|")' in html
+
+    node_bin = shutil.which("node")
+    if node_bin:
+        start = html.index("function esc(str)")
+        end = html.index("function renderActionChipsHtml")
+        js_snippet = html[start:end]
+        script = (
+            "const window = {};\n"
+            + js_snippet
+            + "\nconst out = renderMarkdown('| Name | Size |\\n| --- | ---: |\\n| cache | 1.2G |\\n| logs | 400M |');"
+            + "\nif (!out.includes('<table class=\"md-table\">') || !out.includes('<th>Name</th>') || !out.includes('<td>1.2G</td>')) {"
+            + "\n  console.error('Unexpected renderMarkdown output:', out);"
+            + "\n  process.exit(1);"
+            + "\n}\n"
+        )
+        res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr or res.stdout

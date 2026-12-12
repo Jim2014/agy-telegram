@@ -1552,7 +1552,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }}
 
     function isTableSep(line) {{
-      return /^\\s*\\|?(?:\\s*:?-{2,}:?\\s*\\|)+\\s*:?-{2,}:?\\s*\\|?\\s*$/.test(line || "");
+      const s = String(line || "");
+      return s.includes("|") && /^\\s*\\|?(?:\\s*:?-+\\s*:?\\s*\\|)*\\s*:?-+\\s*:?\\s*\\|?\\s*$/.test(s);
     }}
 
     function splitTableRow(line) {{
