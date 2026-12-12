@@ -1385,18 +1385,29 @@ class WebUIServer:
         return web.json_response(res, status=status)
 
     async def _handle_chat_reset(self, request: web.Request) -> web.Response:
-        """Reset conversation_id and usage stats for the active project cleanly."""
+        """Reset conversation_id and usage stats for the target (or active) project cleanly."""
         denied = self._require_auth_or_401(request)
         if denied is not None:
             return denied
         chat_id = self._default_chat_id()
         if not chat_id:
             return web.json_response({"ok": False, "error": "No active chat session"}, status=400)
-        ok, err = await self.bot.core.reset_conversation(chat_id, source="web")
+        proj = ""
+        try:
+            body = await request.json()
+            if isinstance(body, dict):
+                proj = str(body.get("project") or "").strip()
+        except Exception:
+            proj = ""
+        ok, err = await self.bot.core.reset_conversation(chat_id, source="web", project=proj or None)
         if not ok:
             status = 409 if "running" in err else 400
             return web.json_response({"ok": False, "error": err}, status=status)
-        return web.json_response({"ok": True, "usage": self.bot.core.get_session_usage(chat_id)})
+        return web.json_response({
+            "ok": True,
+            "project": proj or None,
+            "usage": self.bot.core.get_session_usage(chat_id),
+        })
 
     async def _handle_project_create(self, request: web.Request) -> web.Response:
         """Create and register a new project backed by an existing directory."""

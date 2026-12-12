@@ -1368,7 +1368,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       </div>
       <div class="section-head"><h2>🧹 Conversation</h2></div>
       <div class="card">
-        <div class="settings-hint" style="margin:0 0 8px;">Start a fresh agy conversation for the active project. Message history stays available.</div>
+        <div class="settings-hint" id="chat-reset-hint" style="margin:0 0 8px;">Start a fresh agy conversation for the active project. Message history stays available.</div>
         <button type="button" class="btn danger btn-full-mobile" id="btn-chat-reset">🆕 Reset conversation</button>
       </div>
     </section>
@@ -1449,6 +1449,16 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       const showLiveControls = streamingHere || activeTurnHere || runningHere;
       if (steerBtn) steerBtn.style.display = showLiveControls ? "inline-flex" : "none";
       if (stopBtn) stopBtn.style.display = showLiveControls ? "inline-flex" : "none";
+      const resetBtn = document.getElementById("btn-chat-reset");
+      const resetHint = document.getElementById("chat-reset-hint");
+      if (resetBtn) {{
+        resetBtn.textContent = p ? `🆕 Reset ${{p}}` : "🆕 Reset conversation";
+      }}
+      if (resetHint) {{
+        resetHint.textContent = p
+          ? `Start a fresh agy conversation for "${{p}}". Message history stays available.`
+          : "Start a fresh agy conversation for the active project. Message history stays available.";
+      }}
     }}
 
     function syncTopbarHeight() {{
@@ -3064,10 +3074,12 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }});
 
     document.getElementById("btn-chat-reset").addEventListener("click", async () => {{
+      const proj = state.activeProject || document.getElementById("chat-project-select")?.value || "";
+      if (proj && !confirm(`Reset conversation for "${{proj}}"?\nMessage history will stay available.`)) return;
       try {{
-        await apiFetch("/api/chat/reset", {{ method: "POST", body: "{{}}" }});
+        await apiFetch("/api/chat/reset", {{ method: "POST", body: JSON.stringify({{ project: proj }}) }});
         setMenuOpen(false);
-        toast("Conversation reset");
+        toast(proj ? `Conversation reset: ${{proj}}` : "Conversation reset");
         await refreshState();
         if (state.activeTab === "chat") loadChatHistory();
       }} catch (err) {{

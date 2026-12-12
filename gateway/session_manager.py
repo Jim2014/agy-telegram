@@ -222,13 +222,14 @@ class SessionManager:
         self.save()
         return True
 
-    def reset_conversation(self, chat_id: int) -> ChatSession:
-        """Reset conversation_id and cumulative statistics for the current active project."""
+    def reset_conversation(self, chat_id: int, project_name: Optional[str] = None) -> ChatSession:
+        """Reset conversation_id and cumulative statistics for the target (or active) project."""
         session = self.get_session(chat_id)
-        if not session.active_project or session.active_project not in session.projects:
+        target = (project_name or "").strip() or session.active_project
+        if not target or target not in session.projects:
             raise ValueError("No active project to reset conversation")
 
-        proj = session.projects[session.active_project]
+        proj = session.projects[target]
         proj["conversation_id"] = None
         proj["last_active_at"] = time.time()
         proj["stats"] = {

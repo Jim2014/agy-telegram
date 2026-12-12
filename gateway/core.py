@@ -704,10 +704,15 @@ class GatewayCore:
         )
         return clean
 
-    async def reset_conversation(self, chat_id: int, source: str = "web") -> Tuple[bool, str]:
-        """Reset conversation_id and active stats for active project safely."""
+    async def reset_conversation(
+        self,
+        chat_id: int,
+        source: str = "web",
+        project: Optional[str] = None,
+    ) -> Tuple[bool, str]:
+        """Reset conversation_id and active stats for target (or active) project safely."""
         session = self.session_manager.get_session(chat_id)
-        active_proj = session.active_project or "default"
+        active_proj = (project or "").strip() or session.active_project or "default"
         if self.is_project_busy(chat_id, active_proj):
             return False, "A turn is currently running"
         pkey = self._project_key(chat_id, active_proj)
@@ -715,12 +720,12 @@ class GatewayCore:
         if bridge and bridge.is_running():
             await bridge.stop()
         try:
-            sess = self.session_manager.reset_conversation(chat_id)
+            self.session_manager.reset_conversation(chat_id, project_name=active_proj)
         except ValueError as exc:
             return False, str(exc)
         self.event_bus.publish(
             event_type="session.updated",
-            project=sess.active_project or "",
+            project=active_proj,
             chat_id=chat_id,
             source=source,
             payload={"reset": True},

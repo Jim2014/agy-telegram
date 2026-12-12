@@ -1276,3 +1276,40 @@ async def test_web_ui_restart_endpoint_and_button(web_bot, monkeypatch):
             assert called == [True]
     finally:
         await web_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_web_ui_chat_reset_targets_selected_project(web_bot, tmp_path):
+    from gateway.web_ui_template import render_web_ui_spa
+
+    html = render_web_ui_spa(auth_required=False)
+    assert "🆕 Reset ${p}" in html
+    assert "JSON.stringify({ project: proj })" in html
+
+    p1 = tmp_path / "proj1"
+    p1.mkdir()
+    p2 = tmp_path / "proj2"
+    p2.mkdir()
+    web_bot.core.create_project(100, "proj1", str(p1))
+    web_bot.core.create_project(100, "proj2", str(p2))
+    web_bot.session_manager.set_conversation_id(100, "conv-proj2-111", project_name="proj2")
+    web_bot.session_manager.open_project(100, "proj1")
+    web_bot.session_manager.set_conversation_id(100, "conv-proj1-222", project_name="proj1")
+
+    port = await web_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            async with client.post(f"{base_url}/api/auth", json={"token": "test-secret-token"}) as resp:
+                assert resp.status == 200
+            async with client.post(f"{base_url}/api/chat/reset", json={"project": "proj2"}) as resp:
+                assert resp.status == 200
+                data = await resp.json()
+                assert data["ok"] is True
+                assert data["project"] == "proj2"
+
+        sess = web_bot.session_manager.get_session(100)
+        assert sess.projects["proj2"]["conversation_id"] is None
+        assert sess.projects["proj1"]["conversation_id"] == "conv-proj1-222"
+    finally:
+        await web_bot.web_ui.stop()
