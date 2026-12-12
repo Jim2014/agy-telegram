@@ -826,6 +826,37 @@ class AgyTelegramBot:
             stderr=subprocess.DEVNULL,
         )
 
+    def request_gateway_restart(self, defer_if_busy: bool = True) -> Dict[str, Any]:
+        """Request a safe detached self-restart (deferred if an active turn is running)."""
+        restart_script = Path(__file__).resolve().parent.parent / "restart.sh"
+        if not restart_script.is_file():
+            return {"ok": False, "queued": False, "error": f"{restart_script.name} not found"}
+
+        running_projects = self.core.get_running_projects() if hasattr(self, "core") else []
+        is_turn_active = self._turn_lock_file.is_file() or bool(running_projects)
+        if defer_if_busy and is_turn_active:
+            try:
+                self._restart_flag_file.parent.mkdir(parents=True, exist_ok=True)
+                self._restart_flag_file.write_text(f"{time.time():.3f}\n", encoding="utf-8")
+            except Exception as e:
+                logger.warning("Failed writing restart flag file %s: %s", self._restart_flag_file, e)
+            return {
+                "ok": True,
+                "queued": True,
+                "message": "Active turn running — restart queued right after completion.",
+            }
+
+        try:
+            loop = asyncio.get_running_loop()
+            loop.call_later(0.25, self._spawn_detached_restart)
+        except RuntimeError:
+            self._spawn_detached_restart()
+        return {
+            "ok": True,
+            "queued": False,
+            "message": "Restarting gateway in a detached process...",
+        }
+
     def is_chat_authorized(self, chat_id: int) -> bool:
         """Check if chat_id is in config allowlist or approved via DM pairing."""
         if self.config.is_chat_allowed(chat_id):
@@ -1009,6 +1040,8 @@ class AgyTelegramBot:
             await self.handle_cmd_logs(chat_id, arg, default_view=default_view)
         elif canonical_cmd == "stop":
             await self.handle_cmd_stop(chat_id)
+        elif canonical_cmd == "restart":
+            await self.handle_cmd_restart(chat_id)
         else:
             await self._safe_send_message(
                 chat_id=chat_id,
@@ -1130,6 +1163,26 @@ class AgyTelegramBot:
 
     async def handle_cmd_stop(self, chat_id: int) -> None:
         await cmd_handle_stop(self, chat_id)
+
+    async def handle_cmd_restart(self, chat_id: int) -> None:
+        """Handle /restart natively without invoking the LLM."""
+        res = self.request_gateway_restart(defer_if_busy=True)
+        if not res.get("ok"):
+            await self._safe_send_message(
+                chat_id=chat_id,
+                text=f"⚠️ Cannot restart: {escape_html(str(res.get('error') or 'unknown error'))}",
+            )
+            return
+        if res.get("queued"):
+            await self._safe_send_message(
+                chat_id=chat_id,
+                text="🔄 <b>Restart queued.</b>\nGateway will restart automatically right after the active turn finishes.",
+            )
+        else:
+            await self._safe_send_message(
+                chat_id=chat_id,
+                text="🔄 <b>Restarting gateway...</b>\nBack online in a few seconds.",
+            )
 
     async def handle_callback_query(self, callback_query: Dict[str, Any]) -> None:
         await cmd_handle_callback_query(self, callback_query)

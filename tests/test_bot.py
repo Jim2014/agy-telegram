@@ -2483,6 +2483,56 @@ async def test_bot_agy_file_media_preview_and_dlfile_callback(mock_bot, tmp_path
         srv.stop()
 
 
+@pytest.mark.asyncio
+async def test_native_restart_command_and_menu_callback(mock_bot, monkeypatch):
+    import subprocess
+
+    popen_calls = []
+
+    def fake_popen(cmd, **kwargs):
+        popen_calls.append((cmd, kwargs))
+        class DummyProc:
+            pid = 99999
+        return DummyProc()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+
+    # 1. Idle /restart command schedules detached subprocess.Popen(start_new_session=True) without LLM
+    mock_bot.client.send_message.reset_mock()
+    await mock_bot.process_update({
+        "message": {
+            "message_id": 2001,
+            "chat": {"id": 100},
+            "from": {"id": 100},
+            "text": "/restart",
+        }
+    })
+    assert "Restarting gateway" in mock_bot.client.send_message.call_args[1]["text"]
+    await asyncio.sleep(0.35)
+    assert len(popen_calls) == 1
+    assert popen_calls[0][0][1] == "--do-restart"
+    assert popen_calls[0][1]["start_new_session"] is True
+
+    # 2. Callback button restart:trigger queues restart when a turn lock is active
+    mock_bot._turn_lock_file.parent.mkdir(parents=True, exist_ok=True)
+    mock_bot._turn_lock_file.write_text("busy", encoding="utf-8")
+    try:
+        mock_bot.client.send_message.reset_mock()
+        await mock_bot.process_update({
+            "callback_query": {
+                "id": "cq_restart_btn",
+                "from": {"id": 100},
+                "message": {"chat": {"id": 100}, "message_id": 2002},
+                "data": "restart:trigger",
+            }
+        })
+        assert "Restart queued" in mock_bot.client.send_message.call_args[1]["text"]
+        assert mock_bot._restart_flag_file.is_file()
+    finally:
+        mock_bot._turn_lock_file.unlink(missing_ok=True)
+        mock_bot._restart_flag_file.unlink(missing_ok=True)
+
+
 
 
 

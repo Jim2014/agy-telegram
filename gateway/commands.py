@@ -1667,6 +1667,11 @@ async def handle_callback_query(bot: Any, callback_query: Dict[str, Any]) -> Non
         await bot._safe_answer_callback_query(cq_id, text="Installing agy-bus rules")
         await handle_cmd_board(bot, chat_id, arg="init all")
 
+    elif data == "restart:trigger":
+        await bot._safe_answer_callback_query(cq_id, text="🔄 Restarting gateway...")
+        if hasattr(bot, "handle_cmd_restart"):
+            await bot.handle_cmd_restart(chat_id)
+
     elif data.startswith("board:toggle:") and hasattr(bot, "control_plane"):
         pname = data[len("board:toggle:"):].strip()
         proj = bot.control_plane.get_project(pname)

@@ -381,6 +381,12 @@ def test_build_logs_keyboard_and_aliases():
 
     hk = build_help_keyboard()
     assert any(any(b["callback_data"] == "logs:errors" for b in row) for row in hk["inline_keyboard"])
+    assert any(any(b["callback_data"] == "restart:trigger" for b in row) for row in hk["inline_keyboard"])
+
+    from gateway.ui_keyboards import ALL_BOT_COMMAND_SPECS, COMMAND_ALIASES
+    assert any(c["command"] == "restart" for c in ALL_BOT_COMMAND_SPECS)
+    assert COMMAND_ALIASES["restart"] == "restart"
+    assert COMMAND_ALIASES["reboot"] == "restart"
 
 
 

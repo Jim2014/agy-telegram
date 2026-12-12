@@ -1145,6 +1145,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       <div class="nav-menu-foot">
         <span id="menu-usage-meta" class="mono nav-session-meta">0 turns</span>
         <button type="button" class="btn compact" id="btn-refresh-all">🔄 Refresh</button>
+        <button type="button" class="btn compact danger" id="btn-restart-gateway" title="Restart gateway">🔄 Restart</button>
       </div>
     </nav>
   </header>
@@ -2957,6 +2958,28 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       if (state.activeTab === "reports") loadReportsAndLogs();
       if (state.activeTab === "skills") {{ loadArtifacts(); loadSkills(true); }}
       if (state.activeTab === "usage") loadUsage(true);
+    }});
+    document.getElementById("btn-restart-gateway").addEventListener("click", async () => {{
+      if (!confirm("Restart agy-telegram gateway now?")) return;
+      const btn = document.getElementById("btn-restart-gateway");
+      if (btn) btn.disabled = true;
+      setMenuOpen(false);
+      try {{
+        const res = await apiFetch("/api/restart", {{ method: "POST", body: "{{}}" }});
+        toast(res.message || "Restarting gateway...");
+        if (!res.queued) {{
+          const pollBoot = setInterval(async () => {{
+            try {{
+              await refreshState();
+            }} catch (_) {{ /* waiting for server back up */ }}
+          }}, 1200);
+          setTimeout(() => clearInterval(pollBoot), 20000);
+        }}
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }} finally {{
+        if (btn) btn.disabled = false;
+      }}
     }});
     document.getElementById("btn-usage-refresh").addEventListener("click", () => loadUsage(true));
     document.getElementById("btn-artifacts-refresh").addEventListener("click", () => loadArtifacts());

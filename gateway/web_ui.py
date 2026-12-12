@@ -318,6 +318,7 @@ class WebUIServer:
         app.router.add_get("/api/artifacts/raw/{key}", self._handle_artifact_raw)
         app.router.add_post("/api/settings/telegram-sync", self._handle_set_telegram_sync)
         app.router.add_post("/api/settings/session", self._handle_set_session)
+        app.router.add_post("/api/restart", self._handle_restart)
         app.router.add_get("/api/settings/project-roots", self._handle_get_project_roots)
         app.router.add_post("/api/settings/project-roots", self._handle_set_project_roots)
         app.router.add_get("/api/fs/dirs", self._handle_fs_dirs)
@@ -539,6 +540,16 @@ class WebUIServer:
             "recent_events": events,
             "digest": digest,
         })
+
+    async def _handle_restart(self, request: web.Request) -> web.Response:
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        if not hasattr(self.bot, "request_gateway_restart"):
+            return web.json_response({"ok": False, "error": "Restart handler unavailable"}, status=501)
+        res = self.bot.request_gateway_restart(defer_if_busy=True)
+        status = 200 if res.get("ok") else 500
+        return web.json_response(res, status=status)
 
     async def _handle_project_status(self, request: web.Request) -> web.Response:
         denied = self._require_auth_or_401(request)

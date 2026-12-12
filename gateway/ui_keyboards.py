@@ -44,6 +44,7 @@ ALL_BOT_COMMAND_SPECS: List[Dict[str, Any]] = [
     {"command": "web", "description": "🌐 Open live Web UI dashboard", "default_priority": 24},
     {"command": "digest", "description": "📋 System-wide summary digest", "default_priority": 23},
     {"command": "logs", "description": "🚨 View recent error logs & trace spans", "default_priority": 23},
+    {"command": "restart", "description": "🔄 Restart agy-telegram gateway", "default_priority": 22},
     {"command": "reset", "description": "🔄 Clear active conversation", "default_priority": 20},
     {"command": "delete", "description": "🗑️ Delete a project (/delete <name>)", "default_priority": 10},
 ]
@@ -100,6 +101,8 @@ COMMAND_ALIASES: Dict[str, str] = {
     "pin": "pin",
     "banner": "pin",
     "stop": "stop",
+    "restart": "restart",
+    "reboot": "restart",
     "reset": "reset",
     "delete": "delete",
 }
@@ -517,6 +520,9 @@ def build_help_keyboard() -> Dict[str, Any]:
             [
                 {"text": "🛡️ Permissions", "callback_data": "perm:show"},
                 {"text": "🚨 Logs & Traces", "callback_data": "logs:errors"},
+            ],
+            [
+                {"text": "🔄 Restart Gateway", "callback_data": "restart:trigger"},
             ],
         ]
     }

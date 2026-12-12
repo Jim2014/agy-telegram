@@ -1245,3 +1245,34 @@ def test_web_ui_template_markdown_table_rendering():
         )
         res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True)
         assert res.returncode == 0, res.stderr or res.stdout
+
+
+@pytest.mark.asyncio
+async def test_web_ui_restart_endpoint_and_button(web_bot, monkeypatch):
+    from gateway.web_ui_template import render_web_ui_spa
+
+    html = render_web_ui_spa(auth_required=False)
+    assert 'id="btn-restart-gateway"' in html
+    assert '"/api/restart"' in html
+
+    called = []
+    monkeypatch.setattr(
+        web_bot,
+        "request_gateway_restart",
+        lambda defer_if_busy=True: called.append(defer_if_busy) or {"ok": True, "queued": False, "message": "Restarting"},
+    )
+
+    port = await web_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            async with client.post(f"{base_url}/api/auth", json={"token": "test-secret-token"}) as resp:
+                assert resp.status == 200
+            async with client.post(f"{base_url}/api/restart", json={}) as resp:
+                assert resp.status == 200
+                data = await resp.json()
+                assert data["ok"] is True
+                assert data["queued"] is False
+            assert called == [True]
+    finally:
+        await web_bot.web_ui.stop()
