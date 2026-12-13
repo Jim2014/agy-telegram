@@ -84,15 +84,19 @@ Generic multi-agent bot wrappers and remote terminal hacks often fall short when
 
 ```mermaid
 flowchart LR
-    TG["Telegram Bot API (Long-Polling + 409 Backoff)"] <--> SEC["Security Gate (Whitelist + DM Pairing + Token Redaction)"]
-    SEC <--> BOT["AgyTelegramBot Orchestrator (Per-Chat Lock + Steer / Queue)"]
-    BOT --> BRIDGE["Warm AgyBridge Pool (stream-json + Compact Reminder)"]
-    BRIDGE --> AGY["agy CLI (--mode auto / Per-Project Presets)"]
-    BOT --> IPC["AGY_IPC Mesh (Cycle & Server-Side Max-Hops Guards)"]
-    SCHED["TaskScheduler (Interval / POSIX Cron + HEARTBEAT_OK)"] --> WORKER["Isolated Ephemeral Workers (Per-Project Preset)"]
+    TG["Telegram Bot API (Long-Polling + Privacy Sync)"] <--> SEC["Security Gate (Whitelist + DM Pairing + Token Auth)"]
+    WEB["Mobile Web UI (LAN / Tailscale + SSE)"] <--> SEC
+    SEC <--> CORE["GatewayCore + EventBus + ControlPlaneDB"]
+    CORE <--> QF["QuotaFallbackManager (5h/Weekly Monitor + Auto Switch-Back)"]
+    CORE --> BRIDGE["Warm AgyBridge Pool (stream-json + Compact Reminder)"]
+    QF --> BRIDGE
+    BRIDGE --> AGY["agy CLI (AGY Subscription or GEMINI_API_KEY)"]
+    CORE --> IPC["AGY_IPC Mesh (Cycle & Max-Hops Guards)"]
+    BUS["agy-bus & ServiceRegistry (Unix Socket + Sub-App Ports)"] <--> CORE
+    SCHED["TaskScheduler (Interval / Cron + HEARTBEAT_OK)"] --> WORKER["Isolated Ephemeral Workers"]
     IPC --> WORKER
-    BOT --> OUT["Mobile Standalone HTML & Bilingual Voice Notes"]
-    BOT --> OBS["Auto-Rotated runtime/traces.jsonl & runtime/ipc.log"]
+    CORE --> OUT["Web UI / Standalone HTML & Bilingual Voice Notes"]
+    CORE --> OBS["runtime/traces.jsonl & runtime/ipc.log"]
     WORKER --> OBS
 ```
 
