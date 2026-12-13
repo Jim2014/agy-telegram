@@ -2027,6 +2027,8 @@ class WebUIServer:
                 qf.set_api_key(raw_key)
         if "enabled" in body:
             qf.set_enabled(bool(body.get("enabled")))
+        if "force_api_key" in body:
+            qf.set_force_api_key(bool(body.get("force_api_key")))
         if "fallback_model" in body:
             m_val = str(body.get("fallback_model") or "").strip()
             if m_val:

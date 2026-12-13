@@ -513,11 +513,19 @@ def format_final_result(
     thinking_tokens: Optional[int] = None,
     conversation_id: Optional[str] = None,
     project_name: Optional[str] = None,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
 ) -> str:
     """Format final response by converting Markdown to Telegram HTML and appending metadata footer."""
     formatted_body = markdown_to_telegram_html(response_text) if response_text else "<i>(No response text)</i>"
 
     footer_parts: List[str] = []
+    if provider == "gemini":
+        m_label = f" (<code>{escape_html(model)}</code>)" if model else ""
+        footer_parts.append(f"🔑 API{m_label}")
+    elif provider == "agy":
+        m_label = f" <code>{escape_html(model)}</code>" if model else " AGY"
+        footer_parts.append(f"💎{m_label}")
     if duration_seconds is not None:
         footer_parts.append(f"⏱ {format_duration(duration_seconds)}")
     if total_tokens is not None:

@@ -1157,6 +1157,10 @@ async def handle_cmd_apikey(
         qf.set_enabled(True)
     elif lower_arg in ("off", "disable", "false", "0"):
         qf.set_enabled(False)
+    elif lower_arg in ("force on", "force_on", "force"):
+        qf.set_force_api_key(True)
+    elif lower_arg in ("force off", "force_off"):
+        qf.set_force_api_key(False)
     elif lower_arg == "reset":
         qf.reset_api_usage()
     elif lower_arg == "check":
@@ -1603,6 +1607,14 @@ async def handle_callback_query(bot: Any, callback_query: Dict[str, Any]) -> Non
     elif data == "apikey:off":
         await bot._safe_answer_callback_query(cq_id, text="API Key fallback disabled")
         await handle_cmd_apikey(bot, chat_id, arg="off", edit_message_id=message_id)
+
+    elif data == "apikey:force_on":
+        await bot._safe_answer_callback_query(cq_id, text="Force API Key: ON (Test mode)")
+        await handle_cmd_apikey(bot, chat_id, arg="force on", edit_message_id=message_id)
+
+    elif data == "apikey:force_off":
+        await bot._safe_answer_callback_query(cq_id, text="Force API Key: OFF")
+        await handle_cmd_apikey(bot, chat_id, arg="force off", edit_message_id=message_id)
 
     elif data == "apikey:check":
         await bot._safe_answer_callback_query(cq_id, text="Checking subscription quota...")

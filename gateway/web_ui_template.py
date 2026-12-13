@@ -1373,6 +1373,10 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             <input type="checkbox" id="gemini-fb-enabled" style="width:auto;" />
             <span>Enable Gemini API Key when subscription quota runs out</span>
           </label>
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-top:6px;">
+            <input type="checkbox" id="gemini-fb-force" style="width:auto;" />
+            <span>🧪 Force use Gemini API Key (for testing, ignores quota)</span>
+          </label>
           <div class="settings-hint" id="gemini-fb-status">Loading status...</div>
         </div>
         <div class="settings-field">
@@ -1732,7 +1736,10 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       if (!hasAny) return "";
       const parts = [];
       if (meta.model) {{
-        parts.push(`<span class="meta-kv meta-model" title="Model: ${{esc(meta.model)}}">🤖${{esc(meta.model)}}</span>`);
+        const isApi = meta.provider === "gemini";
+        const modelIcon = isApi ? "🔑 API · " : "💎 ";
+        const modelTitle = isApi ? `Using Gemini API Key: ${{meta.model}}` : `Subscription Model: ${{meta.model}}`;
+        parts.push(`<span class="meta-kv meta-model" title="${{esc(modelTitle)}}">${{modelIcon}}${{esc(meta.model)}}</span>`);
       }}
       if (meta.effort) {{
         parts.push(`<span class="meta-kv" title="Reasoning effort">🧠${{esc(meta.effort)}}</span>`);
@@ -3106,20 +3113,24 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     function renderGeminiFallbackState(st, models) {{
       if (!st) return;
       const enEl = document.getElementById("gemini-fb-enabled");
+      const forceEl = document.getElementById("gemini-fb-force");
       const keyEl = document.getElementById("gemini-fb-key");
       const modelEl = document.getElementById("gemini-fb-model");
       const statusEl = document.getElementById("gemini-fb-status");
       const actEl = document.getElementById("gemini-fb-actions");
       if (enEl) enEl.checked = !!st.enabled;
+      if (forceEl) forceEl.checked = !!st.force_api_key;
       if (keyEl) keyEl.placeholder = st.has_api_key ? `Saved: ${{st.api_key_masked}} (enter new key to replace)` : "AIza...";
       if (modelEl && Array.isArray(models) && models.length) {{
         modelEl.innerHTML = models.map((m) => `<option value="${{esc(m.id)}}">${{esc(m.name)}} (${{esc(m.desc)}})</option>`).join("");
         modelEl.value = st.fallback_model || "gemini-4-hydrogen-medium";
       }}
       if (statusEl) {{
-        const modeTxt = st.active_fallback
-          ? `🟡 Active Fallback (since quota exhausted${{st.reset_at_iso ? ", resets " + st.reset_at_iso : ""}})`
-          : (st.enabled ? "🟢 Standby (AGY Subscription Active)" : "⚪ Disabled");
+        const modeTxt = (st.force_api_key && st.has_api_key)
+          ? "🧪 Forced API Key Mode (Testing)"
+          : (st.active_fallback
+            ? `🟡 Active Fallback (since quota exhausted${{st.reset_at_iso ? ", resets " + st.reset_at_iso : ""}})`
+            : (st.enabled ? "💎 Standby (AGY Subscription Active)" : "⚪ Disabled"));
         const u = st.api_usage || {{}};
         const cost = Number(u.estimated_cost_usd || 0).toFixed(4);
         statusEl.textContent = `${{modeTxt}} · API usage: ${{u.total_turns ?? 0}} turns, ~$$${{cost}} USD`;
@@ -3151,6 +3162,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     document.getElementById("gemini-fb-enabled").addEventListener("change", (e) => {{
       updateGeminiFallback({{ enabled: e.target.checked }}, e.target.checked ? "Gemini API fallback enabled" : "Gemini API fallback disabled");
+    }});
+    document.getElementById("gemini-fb-force").addEventListener("change", (e) => {{
+      updateGeminiFallback({{ force_api_key: e.target.checked }}, e.target.checked ? "Force API Key: ON" : "Force API Key: OFF");
     }});
     document.getElementById("btn-gemini-fb-save").addEventListener("click", () => {{
       const keyInput = document.getElementById("gemini-fb-key");
@@ -3190,20 +3204,24 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     function renderGeminiFallbackState(st, models) {{
       if (!st) return;
       const enEl = document.getElementById("gemini-fb-enabled");
+      const forceEl = document.getElementById("gemini-fb-force");
       const keyEl = document.getElementById("gemini-fb-key");
       const modelEl = document.getElementById("gemini-fb-model");
       const statusEl = document.getElementById("gemini-fb-status");
       const actEl = document.getElementById("gemini-fb-actions");
       if (enEl) enEl.checked = !!st.enabled;
+      if (forceEl) forceEl.checked = !!st.force_api_key;
       if (keyEl) keyEl.placeholder = st.has_api_key ? `Saved: ${{st.api_key_masked}} (enter new key to replace)` : "AIza...";
       if (modelEl && Array.isArray(models) && models.length) {{
         modelEl.innerHTML = models.map((m) => `<option value="${{esc(m.id)}}">${{esc(m.name)}} (${{esc(m.desc)}})</option>`).join("");
         modelEl.value = st.fallback_model || "gemini-4-hydrogen-medium";
       }}
       if (statusEl) {{
-        const modeTxt = st.active_fallback
-          ? `🟡 Active Fallback (since quota exhausted${{st.reset_at_iso ? ", resets " + st.reset_at_iso : ""}})`
-          : (st.enabled ? "🟢 Standby (AGY Subscription Active)" : "⚪ Disabled");
+        const modeTxt = (st.force_api_key && st.has_api_key)
+          ? "🧪 Forced API Key Mode (Testing)"
+          : (st.active_fallback
+            ? `🟡 Active Fallback (since quota exhausted${{st.reset_at_iso ? ", resets " + st.reset_at_iso : ""}})`
+            : (st.enabled ? "💎 Standby (AGY Subscription Active)" : "⚪ Disabled"));
         const u = st.api_usage || {{}};
         const cost = Number(u.estimated_cost_usd || 0).toFixed(4);
         statusEl.textContent = `${{modeTxt}} · API usage: ${{u.total_turns ?? 0}} turns, ~$$${{cost}} USD`;
@@ -3235,6 +3253,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     document.getElementById("gemini-fb-enabled").addEventListener("change", (e) => {{
       updateGeminiFallback({{ enabled: e.target.checked }}, e.target.checked ? "Gemini API fallback enabled" : "Gemini API fallback disabled");
+    }});
+    document.getElementById("gemini-fb-force").addEventListener("change", (e) => {{
+      updateGeminiFallback({{ force_api_key: e.target.checked }}, e.target.checked ? "Force API Key: ON" : "Force API Key: OFF");
     }});
     document.getElementById("btn-gemini-fb-save").addEventListener("click", () => {{
       const keyInput = document.getElementById("gemini-fb-key");

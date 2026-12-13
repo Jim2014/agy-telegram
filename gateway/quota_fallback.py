@@ -153,6 +153,7 @@ class QuotaFallbackState:
     """Global persistent state for Gemini API Key fallback & quota auto-switch-back."""
 
     enabled: bool = False
+    force_api_key: bool = False
     api_key: str = ""
     fallback_model: str = DEFAULT_FALLBACK_MODEL
     active_fallback: bool = False
@@ -167,6 +168,7 @@ class QuotaFallbackState:
     def to_dict(self) -> Dict[str, Any]:
         return {
             "enabled": self.enabled,
+            "force_api_key": self.force_api_key,
             "api_key": self.api_key,
             "fallback_model": self.fallback_model,
             "active_fallback": self.active_fallback,
@@ -185,6 +187,7 @@ class QuotaFallbackState:
             return cls()
         return cls(
             enabled=bool(data.get("enabled", False)),
+            force_api_key=bool(data.get("force_api_key", False)),
             api_key=str(data.get("api_key", "") or "").strip(),
             fallback_model=str(data.get("fallback_model", DEFAULT_FALLBACK_MODEL) or DEFAULT_FALLBACK_MODEL).strip(),
             active_fallback=bool(data.get("active_fallback", False)),
@@ -331,8 +334,12 @@ class QuotaFallbackManager:
             pass
 
     def should_use_api_key(self) -> bool:
-        """Fast O(1) global check: True when enabled, key configured, and quota is exhausted."""
-        return bool(self.state.enabled and self.state.api_key.strip() and self.state.active_fallback)
+        """Fast O(1) global check: True when forced (with key) or enabled + quota exhausted."""
+        if not self.state.api_key.strip():
+            return False
+        if self.state.force_api_key:
+            return True
+        return bool(self.state.enabled and self.state.active_fallback)
 
     def has_api_key(self) -> bool:
         return bool(self.state.api_key.strip())
@@ -343,10 +350,15 @@ class QuotaFallbackManager:
             self.state.active_fallback = False
         self.save()
 
+    def set_force_api_key(self, force: bool) -> None:
+        self.state.force_api_key = bool(force)
+        self.save()
+
     def set_api_key(self, api_key: str) -> None:
         self.state.api_key = (api_key or "").strip()
         if not self.state.api_key:
             self.state.active_fallback = False
+            self.state.force_api_key = False
         self.save()
 
     def set_fallback_model(self, model: str) -> None:
@@ -462,6 +474,7 @@ class QuotaFallbackManager:
         u = s.api_usage
         return {
             "enabled": s.enabled,
+            "force_api_key": s.force_api_key,
             "has_api_key": bool(s.api_key.strip()),
             "api_key_masked": mask_api_key(s.api_key),
             "fallback_model": s.fallback_model,

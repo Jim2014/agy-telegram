@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 import pytest
 
 from gateway.agy_bridge import AgyBridge
+from gateway.message_formatter import format_final_result
 from gateway.quota_fallback import (
     DEFAULT_FALLBACK_MODEL,
     QuotaFallbackManager,
@@ -197,3 +198,28 @@ def test_extract_group_quota_status_weekly_and_5h() -> None:
     assert parsed["exhausted"] is True
     assert "Weekly Limit Remaining" in parsed["exhausted_bucket"]
     assert parsed["reset_at_iso"] == "2026-12-20T17:30:55Z"
+
+
+def test_force_api_key_and_footer_provider_icons(tmp_path: Any) -> None:
+    state_file = tmp_path / "gemini_fallback.json"
+    mgr = QuotaFallbackManager(state_file=str(state_file))
+    mgr.set_api_key("AIzaSyTestKey1234")
+    # Even with enabled=False and active_fallback=False, force_api_key=True routes to gemini
+    assert mgr.should_use_api_key() is False
+    mgr.set_force_api_key(True)
+    assert mgr.should_use_api_key() is True
+    prov, model, settings, env = mgr.get_execution_overrides("gemini-4-hydrogen-medium")
+    assert prov == "gemini"
+    assert settings == {"modelProvider": "gemini"}
+    assert env == {"GEMINI_API_KEY": "AIzaSyTestKey1234"}
+
+    mgr.set_force_api_key(False)
+    assert mgr.should_use_api_key() is False
+
+    sub_msg = format_final_result("Hello", duration_seconds=1.2, total_tokens=100, provider="agy", model="gemini-4-hydrogen-medium")
+    assert "💎" in sub_msg
+    assert "🔑 API" not in sub_msg
+
+    api_msg = format_final_result("Hello", duration_seconds=1.2, total_tokens=100, provider="gemini", model="gemini-4-hydrogen-medium")
+    assert "🔑 API" in api_msg
+    assert "💎" not in api_msg

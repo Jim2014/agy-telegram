@@ -812,6 +812,7 @@ def build_apikey_keyboard(
 ) -> Tuple[str, Dict[str, Any]]:
     """Build Gemini API Key fallback settings message and inline keyboard."""
     enabled = bool(status.get("enabled", False))
+    forced = bool(status.get("force_api_key", False))
     has_key = bool(status.get("has_api_key", False))
     masked = str(status.get("api_key_masked") or "(not set)")
     fb_model = str(status.get("fallback_model") or "gemini-4-hydrogen-medium")
@@ -822,10 +823,16 @@ def build_apikey_keyboard(
     cost = float(usage.get("estimated_cost_usd", 0.0) or 0.0)
     reset_iso = str(status.get("reset_at_iso") or "")
 
-    mode_str = "🟡 ACTIVE (Using Gemini API Key)" if active else "🟢 Standby (Using AGY Subscription)"
+    if forced and has_key:
+        mode_str = "🧪 FORCED (Always Using Gemini API Key)"
+    elif active:
+        mode_str = "🟡 ACTIVE (Using Gemini API Key)"
+    else:
+        mode_str = "💎 Standby (Using AGY Subscription)"
     lines = [
         "🔑 <b>Gemini API Key Fallback Settings</b>\n",
         f"• <b>Fallback Toggle:</b> <code>{'Enabled' if enabled else 'Disabled'}</code>",
+        f"• <b>Force API Key (Test):</b> <code>{'ON' if forced else 'OFF'}</code>",
         f"• <b>API Key:</b> <code>{escape_html(masked)}</code>",
         f"• <b>Fallback Model:</b> <code>{escape_html(fb_model)}</code>",
         f"• <b>Current Mode:</b> {mode_str}",
@@ -846,7 +853,12 @@ def build_apikey_keyboard(
         if enabled
         else {"text": "✅ Enable Fallback", "callback_data": "apikey:on"}
     )
-    buttons: List[List[Dict[str, str]]] = [[toggle_btn]]
+    force_btn = (
+        {"text": "🧪 Force API: ON (Turn Off)", "callback_data": "apikey:force_off"}
+        if forced
+        else {"text": "🧪 Force API: OFF (Turn On)", "callback_data": "apikey:force_on"}
+    )
+    buttons: List[List[Dict[str, str]]] = [[toggle_btn, force_btn]]
     if active:
         buttons.append([{"text": "🔄 Check Quota & Switch Back", "callback_data": "apikey:check"}])
 

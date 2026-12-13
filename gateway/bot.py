@@ -2276,6 +2276,8 @@ class AgyTelegramBot:
                 thinking_tokens=thinking_tokens,
                 conversation_id=conv_id,
                 project_name=active_proj,
+                provider=provider,
+                model=run_model or effective_model,
             )
 
             chunks = split_text_chunks(final_formatted, chunk_size=4000)
