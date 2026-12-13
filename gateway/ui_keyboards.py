@@ -814,7 +814,7 @@ def build_apikey_keyboard(
     enabled = bool(status.get("enabled", False))
     has_key = bool(status.get("has_api_key", False))
     masked = str(status.get("api_key_masked") or "(not set)")
-    fb_model = str(status.get("fallback_model") or "gemini-2.5-flash")
+    fb_model = str(status.get("fallback_model") or "gemini-4-hydrogen-medium")
     active = bool(status.get("active_fallback", False))
     usage = status.get("api_usage") or {}
     turns = int(usage.get("total_turns", 0) or 0)

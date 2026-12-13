@@ -23,23 +23,28 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 DEFAULT_FALLBACK_STATE_FILE = "runtime/gemini_fallback.json"
-DEFAULT_FALLBACK_MODEL = "gemini-2.5-flash"
+DEFAULT_FALLBACK_MODEL = "gemini-4-hydrogen-medium"
 
 AVAILABLE_FALLBACK_MODELS: List[Dict[str, str]] = [
-    {"id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash", "desc": "Fast, cost-effective ($0.30/$2.50 per 1M)"},
-    {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro", "desc": "Deep reasoning & coding ($1.25/$10.00 per 1M)"},
-    {"id": "gemini-2.5-flash-lite", "name": "Gemini 2.5 Flash-Lite", "desc": "Ultra-low cost ($0.10/$0.40 per 1M)"},
+    {"id": "gemini-4-hydrogen-medium", "name": "Gemini 4 Hydrogen (Medium)", "desc": "Balanced speed & reasoning (Default)"},
+    {"id": "gemini-4-hydrogen-high", "name": "Gemini 4 Hydrogen (High)", "desc": "Deep reasoning"},
+    {"id": "gemini-4-neon-medium", "name": "Gemini 4 Neon (Medium)", "desc": "Fast & lightweight"},
+    {"id": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)", "desc": "Fast with higher reasoning"},
+    {"id": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon (Medium)", "desc": "Capable general-purpose"},
+    {"id": "gemini-4-carbon-high", "name": "Gemini 4 Carbon (High)", "desc": "Heavyweight reasoning"},
 ]
 
 # Approximate Gemini Developer API pricing in USD per 1,000,000 tokens
 # Used to compute estimated spend from observed token counts.
 GEMINI_PRICING_PER_1M: Dict[str, Tuple[float, float]] = {
+    "gemini-4-neon": (0.30, 2.50),
+    "gemini-4-hydrogen": (0.75, 5.00),
+    "gemini-4-carbon": (1.25, 10.00),
     "gemini-2.5-flash": (0.30, 2.50),
     "gemini-2.5-pro": (1.25, 10.00),
     "gemini-2.5-flash-lite": (0.10, 0.40),
-    "gemini-2.0-flash": (0.10, 0.40),
 }
-DEFAULT_PRICING_PER_1M: Tuple[float, float] = (0.30, 2.50)
+DEFAULT_PRICING_PER_1M: Tuple[float, float] = (0.75, 5.00)
 
 _QUOTA_ERROR_MARKERS = (
     "resource_exhausted",

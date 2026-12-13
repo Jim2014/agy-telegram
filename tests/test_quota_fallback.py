@@ -24,11 +24,11 @@ def test_mask_api_key_and_cost_estimation() -> None:
     assert mask_api_key("short") == "*****"
     assert mask_api_key("AIzaSyTestKey1234567890") == "AIza...7890"
 
-    cost_flash = estimate_gemini_cost_usd("gemini-2.5-flash", 1_000_000, 1_000_000, 0)
-    assert cost_flash == pytest.approx(2.80, rel=1e-4)
+    cost_neon = estimate_gemini_cost_usd("gemini-4-neon-medium", 1_000_000, 1_000_000, 0)
+    assert cost_neon == pytest.approx(2.80, rel=1e-4)
 
-    cost_pro = estimate_gemini_cost_usd("gemini-2.5-pro", 1_000_000, 0, 1_000_000)
-    assert cost_pro == pytest.approx(11.25, rel=1e-4)
+    cost_hydrogen = estimate_gemini_cost_usd("gemini-4-hydrogen-medium", 1_000_000, 0, 1_000_000)
+    assert cost_hydrogen == pytest.approx(5.75, rel=1e-4)
 
 
 def test_quota_exhausted_error_detection() -> None:
@@ -82,7 +82,7 @@ def test_dual_condition_and_persistence(tmp_path: Any) -> None:
 def test_agy_bridge_build_command_with_extra_settings() -> None:
     bridge = AgyBridge(agy_bin="/usr/local/bin/agy")
     cmd = bridge.build_command(
-        model="gemini-2.5-flash",
+        model="gemini-4-hydrogen-medium",
         extra_settings={"modelProvider": "gemini"},
     )
     assert "--settings" in cmd
@@ -132,7 +132,7 @@ async def test_check_and_sync_quota_auto_activates_and_switches_back(tmp_path: A
 
     # Record API usage while in fallback mode
     mgr.record_api_usage(
-        "gemini-2.5-flash",
+        "gemini-4-hydrogen-medium",
         {"input_tokens": 50000, "output_tokens": 10000, "thinking_tokens": 2000, "total_tokens": 62000},
     )
     pub = mgr.get_public_status()

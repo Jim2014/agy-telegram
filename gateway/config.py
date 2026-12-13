@@ -162,7 +162,7 @@ class Config:
     telegram_sync_web_turns: str = "summary"  # "summary" | "link_only" | "full" | "off"
     gemini_api_key: str = ""
     gemini_fallback_enabled: bool = False
-    gemini_fallback_model: str = "gemini-2.5-flash"
+    gemini_fallback_model: str = "gemini-4-hydrogen-medium"
     gemini_fallback_file: str = "runtime/gemini_fallback.json"
 
     @classmethod
@@ -331,7 +331,9 @@ class Config:
         gemini_fallback_enabled = (
             os.getenv("GEMINI_FALLBACK_ENABLED", "false").strip().lower() in ("true", "1", "yes")
         )
-        gemini_fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+        gemini_fallback_model = (
+            os.getenv("GEMINI_FALLBACK_MODEL", "gemini-4-hydrogen-medium").strip() or "gemini-4-hydrogen-medium"
+        )
         gemini_fallback_file = os.getenv("GEMINI_FALLBACK_FILE", "runtime/gemini_fallback.json").strip() or "runtime/gemini_fallback.json"
 
         return cls(

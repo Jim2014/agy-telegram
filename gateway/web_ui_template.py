@@ -3114,7 +3114,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       if (keyEl) keyEl.placeholder = st.has_api_key ? `Saved: ${{st.api_key_masked}} (enter new key to replace)` : "AIza...";
       if (modelEl && Array.isArray(models) && models.length) {{
         modelEl.innerHTML = models.map((m) => `<option value="${{esc(m.id)}}">${{esc(m.name)}} (${{esc(m.desc)}})</option>`).join("");
-        modelEl.value = st.fallback_model || "gemini-2.5-flash";
+        modelEl.value = st.fallback_model || "gemini-4-hydrogen-medium";
       }}
       if (statusEl) {{
         const modeTxt = st.active_fallback
@@ -3198,7 +3198,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       if (keyEl) keyEl.placeholder = st.has_api_key ? `Saved: ${{st.api_key_masked}} (enter new key to replace)` : "AIza...";
       if (modelEl && Array.isArray(models) && models.length) {{
         modelEl.innerHTML = models.map((m) => `<option value="${{esc(m.id)}}">${{esc(m.name)}} (${{esc(m.desc)}})</option>`).join("");
-        modelEl.value = st.fallback_model || "gemini-2.5-flash";
+        modelEl.value = st.fallback_model || "gemini-4-hydrogen-medium";
       }}
       if (statusEl) {{
         const modeTxt = st.active_fallback
