@@ -426,7 +426,8 @@ tail -f -n 50 runtime/watchdog.log
 - **Interactive Decision & Action Buttons (`[AGY_ACTIONS]`)**: Renders one-tap inline buttons under responses when `ask_question` or `[AGY_ACTIONS]` blocks are returned.
 - **Expandable Tool Progress (`<blockquote expandable>`)**: Keeps long tool logs compact on mobile while letting you expand details in place.
 - **Instant Emoji Reactions**: Reacts with `👀` on receipt, `⚡` during tool execution, `✅` on completion, and `⚠️` on errors.
-- **`/usage` Quota Dashboard**: Queries Google Antigravity weekly and 5-hour quota limits, reset timers, and AI credits with progress bars.
+- **`/usage` Quota Dashboard**: Queries Google Antigravity weekly and 5-hour quota limits, reset timers, and AI credits with progress bars, plus a dedicated **Gemini API Key Fallback & Usage** section (turns, input/output/thinking tokens, and estimated USD spend).
+- **`/apikey` Gemini API Key Fallback**: Configure and toggle automatic Gemini API Key fallback (`agy --settings '{"modelProvider":"gemini"}'`), select the fallback model, and let the background quota monitor automatically switch back to your AGY subscription once the 5-hour or weekly quota resets.
 - **`/skills` Overview**: Lists active built-in and plugin skills in the workspace.
 - **`/artifacts` Manager**: Lists generated HTML reports, diffs, and `scratch/` scripts with one-tap download buttons.
 - **`/projects` Switcher**: Interactive project buttons with `[ 🔄 Refresh ]` support.
@@ -445,7 +446,8 @@ tail -f -n 50 runtime/watchdog.log
 | `/html [mode]` | Configure HTML attachment mode: `auto` (long replies & diffs), `explicit` (`[AGY_FILE]` only), or `off` | `/html` or `/html explicit` |
 | `/pin` or `/banner` | Refresh and pin the live workspace status banner at the top of the chat | `/pin` |
 | `/help` | Show interactive command center dashboard | `/help` |
-| `/usage` or `/quota` | Zero-token real-time query of Antigravity quota limits and reset timers | `/usage` |
+| `/usage` or `/quota` | Zero-token real-time query of Antigravity quota limits, reset timers & API Key usage | `/usage` |
+| `/apikey` or `/fallback` | Configure Gemini API Key fallback, enable/disable toggle, and fallback model | `/apikey` |
 | `/skills` or `/plugins` | List registered agent skills and plugins | `/skills` |
 | `/artifacts [index]` | Browse or download generated HTML reports and scratch artifacts | `/artifacts` or `/artifacts 1` |
 | `/status` | Show active project, session stats (turns, tokens, thinking tokens, uptime, duration), and system status | `/status` |

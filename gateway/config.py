@@ -160,6 +160,10 @@ class Config:
     web_ui_token: str = ""
     web_ui_token_file: str = "runtime/web_ui_token.txt"
     telegram_sync_web_turns: str = "summary"  # "summary" | "link_only" | "full" | "off"
+    gemini_api_key: str = ""
+    gemini_fallback_enabled: bool = False
+    gemini_fallback_model: str = "gemini-2.5-flash"
+    gemini_fallback_file: str = "runtime/gemini_fallback.json"
 
     @classmethod
     def load(cls, env_path: str | Path | None = None) -> Config:
@@ -323,6 +327,13 @@ class Config:
         else:
             telegram_sync_web_turns = "summary"
 
+        gemini_api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        gemini_fallback_enabled = (
+            os.getenv("GEMINI_FALLBACK_ENABLED", "false").strip().lower() in ("true", "1", "yes")
+        )
+        gemini_fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+        gemini_fallback_file = os.getenv("GEMINI_FALLBACK_FILE", "runtime/gemini_fallback.json").strip() or "runtime/gemini_fallback.json"
+
         return cls(
             bot_token=bot_token,
             allowed_chat_ids=allowed_chat_ids,
@@ -372,6 +383,10 @@ class Config:
             web_ui_token=web_ui_token,
             web_ui_token_file=web_ui_token_file,
             telegram_sync_web_turns=telegram_sync_web_turns,
+            gemini_api_key=gemini_api_key,
+            gemini_fallback_enabled=gemini_fallback_enabled,
+            gemini_fallback_model=gemini_fallback_model,
+            gemini_fallback_file=gemini_fallback_file,
         )
 
     def is_token_valid(self) -> bool:

@@ -25,6 +25,7 @@ import aiohttp
 from aiohttp import web
 
 from gateway.commands import _collect_conversation_artifacts, _run_agy_readonly_cmd
+from gateway.quota_fallback import AVAILABLE_FALLBACK_MODELS
 from gateway.dir_tree import get_file_icon
 from gateway.fs_browser import (
     list_directories,
@@ -321,6 +322,8 @@ class WebUIServer:
         app.router.add_post("/api/restart", self._handle_restart)
         app.router.add_get("/api/settings/project-roots", self._handle_get_project_roots)
         app.router.add_post("/api/settings/project-roots", self._handle_set_project_roots)
+        app.router.add_get("/api/settings/gemini-fallback", self._handle_get_gemini_fallback)
+        app.router.add_post("/api/settings/gemini-fallback", self._handle_set_gemini_fallback)
         app.router.add_get("/api/fs/dirs", self._handle_fs_dirs)
         return app
 
@@ -1985,4 +1988,62 @@ class WebUIServer:
                 "all_turns": u.get("all_projects_turns", 0),
                 "all_tokens": format_tokens(int(u.get("all_projects_tokens") or 0)),
             }
-        return web.json_response({"ok": True, "quota": quota, "session": session})
+        qf = getattr(self.bot, "quota_fallback", None)
+        gemini_fallback = qf.get_public_status() if qf is not None else {}
+        return web.json_response({"ok": True, "quota": quota, "session": session, "gemini_fallback": gemini_fallback})
+
+    async def _handle_get_gemini_fallback(self, request: web.Request) -> web.Response:
+        """Return Gemini API Key fallback settings & usage stats (key masked)."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        qf = getattr(self.bot, "quota_fallback", None)
+        if qf is None:
+            return web.json_response({"ok": False, "error": "quota_fallback not initialized"}, status=500)
+        return web.json_response({
+            "ok": True,
+            "status": qf.get_public_status(),
+            "available_models": AVAILABLE_FALLBACK_MODELS,
+        })
+
+    async def _handle_set_gemini_fallback(self, request: web.Request) -> web.Response:
+        """Update Gemini API Key fallback settings or trigger quota check / stats reset."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        qf = getattr(self.bot, "quota_fallback", None)
+        if qf is None:
+            return web.json_response({"ok": False, "error": "quota_fallback not initialized"}, status=500)
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "invalid json"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"ok": False, "error": "invalid body"}, status=400)
+
+        if "api_key" in body:
+            raw_key = str(body.get("api_key") or "").strip()
+            if raw_key:
+                qf.set_api_key(raw_key)
+        if "enabled" in body:
+            qf.set_enabled(bool(body.get("enabled")))
+        if "fallback_model" in body:
+            m_val = str(body.get("fallback_model") or "").strip()
+            if m_val:
+                qf.set_fallback_model(m_val)
+
+        action = str(body.get("action") or "").strip().lower()
+        if action == "reset_usage":
+            qf.reset_api_usage()
+        elif action == "switch_back":
+            qf.deactivate_fallback()
+        elif action == "check_quota":
+            core = getattr(self.bot, "core", None)
+            if core is not None:
+                await qf.check_and_sync_quota(core._fetch_agy_usage_json)
+
+        return web.json_response({
+            "ok": True,
+            "status": qf.get_public_status(),
+            "available_models": AVAILABLE_FALLBACK_MODELS,
+        })

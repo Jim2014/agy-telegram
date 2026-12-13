@@ -35,6 +35,7 @@ from gateway.commands import (
     handle_cmd_help as cmd_handle_help,
     handle_cmd_html as cmd_handle_html,
     handle_cmd_logs as cmd_handle_logs,
+    handle_cmd_apikey as cmd_handle_apikey,
     handle_cmd_model as cmd_handle_model,
     handle_cmd_new as cmd_handle_new,
     handle_cmd_open as cmd_handle_open,
@@ -53,6 +54,7 @@ from gateway.commands import (
 from gateway.config import COMPACT_TURN_REMINDER, Config
 from gateway.control_plane import ControlPlaneDB
 from gateway.core import GatewayCore, html_to_plain
+from gateway.quota_fallback import is_quota_exhausted_error
 from gateway.event_bus import EventBus
 from gateway.pairing import PairingManager
 from gateway.scheduler import ScheduledTask, TaskScheduler, is_quiet_heartbeat_reply
@@ -173,6 +175,8 @@ class AgyTelegramBot:
             default_chat_id_provider=self._default_chat_id_provider,
             on_restart_requested=self._spawn_detached_restart,
         )
+        self.quota_fallback = self.core.quota_fallback
+        self.core.set_on_quota_restored(self._on_quota_restored_notify)
         self.event_bus.add_listener(self._on_core_event)
         self.bus_server = BusServer(
             socket_path=bus_sock_cfg,
@@ -728,6 +732,7 @@ class AgyTelegramBot:
 
         if getattr(self.config, "scheduler_enabled", True):
             self.scheduler.start(self._execute_scheduled_task)
+        self.core.start_quota_monitor()
 
         self._sync_control_plane_projects()
         if getattr(self.config, "bus_enabled", True):
@@ -777,6 +782,7 @@ class AgyTelegramBot:
                     logger.warning("Error fetching Telegram updates (attempt %d): %s. Retrying in %ds...", consecutive_errors, e, wait_time)
                     await asyncio.sleep(wait_time)
         finally:
+            await self.core.stop_quota_monitor()
             await self.web_ui.stop()
             await self.bus_server.stop()
             await self.scheduler.stop()
@@ -785,6 +791,7 @@ class AgyTelegramBot:
     async def stop(self) -> None:
         """Gracefully stop the bot runner and interrupt active agy processes."""
         self.running = False
+        await self.core.stop_quota_monitor()
         await self.web_ui.stop()
         await self.bus_server.stop()
         await self.scheduler.stop()
@@ -983,6 +990,8 @@ class AgyTelegramBot:
             await self.handle_cmd_help(chat_id)
         elif canonical_cmd == "usage":
             await self.handle_cmd_usage(chat_id, reply_to_id=message_id)
+        elif canonical_cmd == "apikey":
+            await self.handle_cmd_apikey(chat_id, arg, message_id=message_id)
         elif canonical_cmd == "skills":
             await self.handle_cmd_skills(chat_id, reply_to_id=message_id)
         elif canonical_cmd == "artifacts":
@@ -1104,6 +1113,36 @@ class AgyTelegramBot:
         reply_to_id: Optional[int] = None,
     ) -> None:
         await cmd_handle_usage(self, chat_id, edit_message_id, reply_to_id)
+
+    async def handle_cmd_apikey(
+        self,
+        chat_id: int,
+        arg: str = "",
+        edit_message_id: Optional[int] = None,
+        message_id: Optional[int] = None,
+    ) -> None:
+        await cmd_handle_apikey(self, chat_id, arg=arg, edit_message_id=edit_message_id, message_id=message_id)
+
+    async def _on_quota_restored_notify(self, result: Dict[str, Any]) -> None:
+        """Notify active Telegram chats when subscription quota recovers and auto-switches back."""
+        status_info = result.get("status") or {}
+        group_name = status_info.get("group_name") or "Subscription"
+        msg = (
+            f"✅ <b>订阅额度已恢复，已自动切回 AGY 订阅模式</b>\n\n"
+            f"• <b>模型组:</b> <code>{escape_html(str(group_name))}</code>\n"
+            f"• <b>当前模式:</b> <code>AGY Subscription</code>\n"
+            f"💡 <i>后续对话将自动使用你的订阅额度，不再消耗 Gemini API Key。</i>"
+        )
+        targets: set[int] = set(getattr(self.config, "allowed_chat_ids", set()) or set())
+        if not targets:
+            default_cid = self._default_chat_id_provider()
+            if default_cid:
+                targets.add(default_cid)
+        for cid in sorted(targets):
+            try:
+                await self._safe_send_message(chat_id=cid, text=msg)
+            except Exception as e:
+                logger.warning("Failed to send quota restored notification to chat %s: %s", cid, e)
 
     async def handle_cmd_skills(
         self,
@@ -1799,139 +1838,200 @@ class AgyTelegramBot:
             payload={"model": effective_model or "default", "effort": effective_effort or ""},
         )
 
+        provider, run_model, fallback_settings, fallback_env = self.quota_fallback.get_execution_overrides(
+            effective_model
+        )
+
         try:
-            async for event in bridge.run_streaming(
-                prompt=prompt,
-                conversation_id=session.conversation_id,
-                model=effective_model,
-                effort=effective_effort,
-                working_dir=effective_dir,
-                system_prompt=self.config.system_prompt,
-                permission_preset=effective_permission_preset,
-            ):
-                now = time.time()
+            for attempt in range(2):
+                if attempt > 0:
+                    accumulated_text = ""
+                    tool_events.clear()
+                    final_event = None
+                    last_edited_content = ""
 
-                if event.type == "init":
-                    if event.conversation_id:
-                        conv_id = event.conversation_id
-                        self.session_manager.set_conversation_id(chat_id, conv_id)
+                quota_retry_needed = False
+                async for event in bridge.run_streaming(
+                    prompt=prompt,
+                    conversation_id=session.conversation_id,
+                    model=run_model,
+                    effort=effective_effort,
+                    working_dir=effective_dir,
+                    system_prompt=self.config.system_prompt,
+                    permission_preset=effective_permission_preset,
+                    extra_env=fallback_env,
+                    extra_settings=fallback_settings,
+                ):
+                    now = time.time()
 
-                elif event.type == "tool":
-                    if reply_to_id:
-                        await self._safe_set_message_reaction(chat_id, reply_to_id, "⚡")
+                    if event.type == "init":
+                        if event.conversation_id:
+                            conv_id = event.conversation_id
+                            self.session_manager.set_conversation_id(chat_id, conv_id)
 
-                    t_summary = format_tool_summary(
-                        tool_name=event.tool_name or "",
-                        state=event.tool_state or "ACTIVE",
-                        tool_info=event.tool_info or {},
-                        duration_seconds=event.duration_seconds,
+                    elif event.type == "tool":
+                        if reply_to_id:
+                            await self._safe_set_message_reaction(chat_id, reply_to_id, "⚡")
+
+                        t_summary = format_tool_summary(
+                            tool_name=event.tool_name or "",
+                            state=event.tool_state or "ACTIVE",
+                            tool_info=event.tool_info or {},
+                            duration_seconds=event.duration_seconds,
+                        )
+                        if t_summary:
+                            if tool_events and tool_events[-1].endswith("..."):
+                                tool_events[-1] = t_summary
+                            else:
+                                tool_events.append(t_summary)
+                            self.event_bus.publish(
+                                event_type="turn.tool",
+                                project=active_proj,
+                                chat_id=chat_id,
+                                turn_id=turn_trace_id,
+                                source="telegram",
+                                payload={
+                                    "step_index": event.step_index,
+                                    "tool_name": event.tool_name,
+                                    "state": event.tool_state,
+                                    "summary": html_to_plain(t_summary),
+                                },
+                            )
+
+                        if event.tool_name == "ask_question":
+                            params = event.tool_info.get("parameters", {}) if isinstance(event.tool_info, dict) else {}
+                            qs = params.get("questions", [])
+                            if qs and isinstance(qs, list) and isinstance(qs[0], dict):
+                                opts = qs[0].get("options", [])
+                                if opts:
+                                    session.pending_decisions = [str(o) for o in opts]
+
+                        if event.tool_name in ("write_to_file", "replace_file_content"):
+                            params = event.tool_info.get("parameters", {}) if isinstance(event.tool_info, dict) else {}
+                            t_path = params.get("TargetFile") or params.get("target_file")
+                            if t_path:
+                                try:
+                                    p = Path(t_path)
+                                    if p.is_file() and p not in created_files:
+                                        created_files.append(p)
+                                except Exception:
+                                    pass
+
+                    elif event.type in ("text", "text_delta"):
+                        delta = event.text_delta or getattr(event, "content", "") or ""
+                        accumulated_text += delta
+                        if delta:
+                            self.event_bus.publish(
+                                event_type="turn.delta",
+                                project=active_proj,
+                                chat_id=chat_id,
+                                turn_id=turn_trace_id,
+                                source="telegram",
+                                payload={"text": delta},
+                            )
+
+                    elif event.type == "turn_complete":
+                        # Intermediate completion of a turn when follow-up steered turns are queued
+                        if event.response:
+                            accumulated_text = event.response
+                        elif getattr(event, "content", None):
+                            accumulated_text = event.content
+                        continue
+
+                    elif event.type in ("result", "done"):
+                        final_event = event
+                        if event.response:
+                            accumulated_text = event.response
+                        elif getattr(event, "content", None):
+                            accumulated_text = event.content
+                        if event.conversation_id:
+                            conv_id = event.conversation_id
+                            self.session_manager.set_conversation_id(chat_id, conv_id)
+                        if event.usage:
+                            total_tokens = event.usage.get("total_tokens", total_tokens)
+                            thinking_tokens = event.usage.get("thinking_tokens", thinking_tokens)
+                        if event.duration_seconds:
+                            total_duration = event.duration_seconds
+                        ev_status = str(getattr(event, "status", "") or "").upper()
+                        if (
+                            attempt == 0
+                            and ev_status == "ERROR"
+                            and provider == "agy"
+                            and self.quota_fallback.state.enabled
+                            and self.quota_fallback.has_api_key()
+                            and is_quota_exhausted_error(event.response)
+                        ):
+                            self.quota_fallback.activate_fallback(reason=(event.response or "")[:200])
+                            await self.quota_fallback.check_and_sync_quota(self.core._fetch_agy_usage_json)
+                            provider, run_model, fallback_settings, fallback_env = (
+                                self.quota_fallback.get_execution_overrides(effective_model)
+                            )
+                            quota_retry_needed = True
+                            cur_msg_id = self.active_progress_messages.get(chat_id, msg_id)
+                            if cur_msg_id:
+                                await self._safe_edit_message_text(
+                                    chat_id=chat_id,
+                                    message_id=cur_msg_id,
+                                    text="⚡ <i>订阅额度已耗尽，已自动切换至 Gemini API Key 模式重试...</i>",
+                                )
+                            break
+                        break
+
+                    elif event.type == "error":
+                        if (
+                            attempt == 0
+                            and provider == "agy"
+                            and self.quota_fallback.state.enabled
+                            and self.quota_fallback.has_api_key()
+                            and is_quota_exhausted_error(event.response)
+                        ):
+                            self.quota_fallback.activate_fallback(reason=(event.response or "")[:200])
+                            await self.quota_fallback.check_and_sync_quota(self.core._fetch_agy_usage_json)
+                            provider, run_model, fallback_settings, fallback_env = (
+                                self.quota_fallback.get_execution_overrides(effective_model)
+                            )
+                            quota_retry_needed = True
+                            cur_msg_id = self.active_progress_messages.get(chat_id, msg_id)
+                            if cur_msg_id:
+                                await self._safe_edit_message_text(
+                                    chat_id=chat_id,
+                                    message_id=cur_msg_id,
+                                    text="⚡ <i>订阅额度已耗尽，已自动切换至 Gemini API Key 模式重试...</i>",
+                                )
+                            break
+                        final_event = event
+                        if event.response:
+                            accumulated_text = event.response
+                        break
+
+                    elapsed = now - start_time
+                    base_throttle = self.config.stream_throttle_seconds
+                    effective_throttle = (
+                        max(base_throttle, 4.0)
+                        if elapsed >= 90.0
+                        else (max(base_throttle, 2.5) if elapsed >= 30.0 else base_throttle)
                     )
-                    if t_summary:
-                        if tool_events and tool_events[-1].endswith("..."):
-                            tool_events[-1] = t_summary
-                        else:
-                            tool_events.append(t_summary)
-                        self.event_bus.publish(
-                            event_type="turn.tool",
-                            project=active_proj,
-                            chat_id=chat_id,
-                            turn_id=turn_trace_id,
-                            source="telegram",
-                            payload={
-                                "step_index": event.step_index,
-                                "tool_name": event.tool_name,
-                                "state": event.tool_state,
-                                "summary": html_to_plain(t_summary),
-                            },
+                    backoff_until = self._chat_edit_backoff_until.get(chat_id, 0.0)
+                    if now >= backoff_until and now - last_edit_time >= effective_throttle:
+                        streaming_text = format_streaming_message(
+                            tool_events=tool_events,
+                            accumulated_text=accumulated_text,
+                            elapsed_seconds=elapsed,
+                            conversation_id=conv_id,
+                            project_name=active_proj,
                         )
+                        cur_msg_id = self.active_progress_messages.get(chat_id, msg_id)
+                        if streaming_text != last_edited_content and cur_msg_id:
+                            await self._safe_edit_message_text(
+                                chat_id=chat_id,
+                                message_id=cur_msg_id,
+                                text=streaming_text,
+                            )
+                            last_edited_content = streaming_text
+                            last_edit_time = now
 
-                    if event.tool_name == "ask_question":
-                        params = event.tool_info.get("parameters", {}) if isinstance(event.tool_info, dict) else {}
-                        qs = params.get("questions", [])
-                        if qs and isinstance(qs, list) and isinstance(qs[0], dict):
-                            opts = qs[0].get("options", [])
-                            if opts:
-                                session.pending_decisions = [str(o) for o in opts]
-
-                    if event.tool_name in ("write_to_file", "replace_file_content"):
-                        params = event.tool_info.get("parameters", {}) if isinstance(event.tool_info, dict) else {}
-                        t_path = params.get("TargetFile") or params.get("target_file")
-                        if t_path:
-                            try:
-                                p = Path(t_path)
-                                if p.is_file() and p not in created_files:
-                                    created_files.append(p)
-                            except Exception:
-                                pass
-
-                elif event.type in ("text", "text_delta"):
-                    delta = event.text_delta or getattr(event, "content", "") or ""
-                    accumulated_text += delta
-                    if delta:
-                        self.event_bus.publish(
-                            event_type="turn.delta",
-                            project=active_proj,
-                            chat_id=chat_id,
-                            turn_id=turn_trace_id,
-                            source="telegram",
-                            payload={"text": delta},
-                        )
-
-                elif event.type == "turn_complete":
-                    # Intermediate completion of a turn when follow-up steered turns are queued
-                    if event.response:
-                        accumulated_text = event.response
-                    elif getattr(event, "content", None):
-                        accumulated_text = event.content
-                    continue
-
-                elif event.type in ("result", "done"):
-                    final_event = event
-                    if event.response:
-                        accumulated_text = event.response
-                    elif getattr(event, "content", None):
-                        accumulated_text = event.content
-                    if event.conversation_id:
-                        conv_id = event.conversation_id
-                        self.session_manager.set_conversation_id(chat_id, conv_id)
-                    if event.usage:
-                        total_tokens = event.usage.get("total_tokens", total_tokens)
-                        thinking_tokens = event.usage.get("thinking_tokens", thinking_tokens)
-                    if event.duration_seconds:
-                        total_duration = event.duration_seconds
+                if not quota_retry_needed:
                     break
-
-                elif event.type == "error":
-                    final_event = event
-                    if event.response:
-                        accumulated_text = event.response
-                    break
-
-                elapsed = now - start_time
-                base_throttle = self.config.stream_throttle_seconds
-                effective_throttle = (
-                    max(base_throttle, 4.0)
-                    if elapsed >= 90.0
-                    else (max(base_throttle, 2.5) if elapsed >= 30.0 else base_throttle)
-                )
-                backoff_until = self._chat_edit_backoff_until.get(chat_id, 0.0)
-                if now >= backoff_until and now - last_edit_time >= effective_throttle:
-                    streaming_text = format_streaming_message(
-                        tool_events=tool_events,
-                        accumulated_text=accumulated_text,
-                        elapsed_seconds=elapsed,
-                        conversation_id=conv_id,
-                        project_name=active_proj,
-                    )
-                    cur_msg_id = self.active_progress_messages.get(chat_id, msg_id)
-                    if streaming_text != last_edited_content and cur_msg_id:
-                        await self._safe_edit_message_text(
-                            chat_id=chat_id,
-                            message_id=cur_msg_id,
-                            text=streaming_text,
-                        )
-                        last_edited_content = streaming_text
-                        last_edit_time = now
 
             if getattr(bridge, "_is_stopped", False) and final_event is None:
                 turn_status = "CANCELLED"
@@ -1961,6 +2061,11 @@ class AgyTelegramBot:
                 turn_thinking=thinking_tokens,
                 turn_duration=turn_duration,
             )
+            if provider == "gemini" and turn_status == "SUCCESS":
+                ev_usage = getattr(final_event, "usage", None) if final_event else None
+                if not ev_usage and (total_tokens or thinking_tokens):
+                    ev_usage = {"total_tokens": total_tokens, "thinking_tokens": thinking_tokens}
+                self.quota_fallback.record_api_usage(run_model or "", ev_usage)
 
             # 1. First extract [AGY_VOICE] spoken summary from final output so it NEVER leaks into HTML files or visible text
             final_raw = accumulated_text or (getattr(final_event, "response", "") or getattr(final_event, "content", "") or "" if final_event else "")
@@ -1994,11 +2099,13 @@ class AgyTelegramBot:
                     async for f_event in bridge.run_streaming(
                         prompt=combined_return_text,
                         conversation_id=conv_id,
-                        model=effective_model,
+                        model=run_model,
                         effort=effective_effort,
                         working_dir=effective_dir,
                         system_prompt=self.config.system_prompt,
                         permission_preset=effective_permission_preset,
+                        extra_env=fallback_env,
+                        extra_settings=fallback_settings,
                     ):
                         if f_event.type in ("text", "text_delta"):
                             followup_text += (f_event.text_delta or getattr(f_event, "content", "") or "")

@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 ALL_BOT_COMMAND_SPECS: List[Dict[str, Any]] = [
     {"command": "help", "description": "📖 Manual & interactive dashboard", "default_priority": 100, "pinned": True},
     {"command": "usage", "description": "🪙 View quota & remaining limits", "default_priority": 90},
+    {"command": "apikey", "description": "🔑 Gemini API Key fallback settings", "default_priority": 62},
     {"command": "status", "description": "📊 Active project & metrics", "default_priority": 85},
     {"command": "projects", "description": "📁 List & switch workspaces", "default_priority": 80},
     {"command": "open", "description": "📂 Open/switch project (/open <name>)", "default_priority": 75},
@@ -55,6 +56,8 @@ COMMAND_ALIASES: Dict[str, str] = {
     "help": "help",
     "usage": "usage",
     "quota": "usage",
+    "apikey": "apikey",
+    "fallback": "apikey",
     "status": "status",
     "projects": "projects",
     "open": "open",
@@ -534,10 +537,13 @@ def build_usage_keyboard() -> Dict[str, Any]:
         "inline_keyboard": [
             [
                 {"text": "🔄 Refresh Quota", "callback_data": "usage:refresh"},
-                {"text": "🧠 Switch Model", "callback_data": "model:show"},
+                {"text": "🔑 API Key Fallback", "callback_data": "apikey:show"},
             ],
             [
+                {"text": "🧠 Switch Model", "callback_data": "model:show"},
                 {"text": "📊 Session Status", "callback_data": "status"},
+            ],
+            [
                 {"text": "📖 Help Menu", "callback_data": "help:show"},
             ],
         ]
@@ -797,6 +803,70 @@ def build_busy_mode_keyboard(current_mode: str, queued_count: int = 0) -> Tuple[
         {"text": "📊 Status", "callback_data": "status"},
         {"text": "📖 Help", "callback_data": "help:show"},
     ])
+    return "\n".join(lines), {"inline_keyboard": buttons}
+
+
+def build_apikey_keyboard(
+    status: Dict[str, Any],
+    available_models: List[Dict[str, str]],
+) -> Tuple[str, Dict[str, Any]]:
+    """Build Gemini API Key fallback settings message and inline keyboard."""
+    enabled = bool(status.get("enabled", False))
+    has_key = bool(status.get("has_api_key", False))
+    masked = str(status.get("api_key_masked") or "(not set)")
+    fb_model = str(status.get("fallback_model") or "gemini-2.5-flash")
+    active = bool(status.get("active_fallback", False))
+    usage = status.get("api_usage") or {}
+    turns = int(usage.get("total_turns", 0) or 0)
+    tot_tok = int(usage.get("total_tokens", 0) or 0)
+    cost = float(usage.get("estimated_cost_usd", 0.0) or 0.0)
+    reset_iso = str(status.get("reset_at_iso") or "")
+
+    mode_str = "🟡 ACTIVE (Using Gemini API Key)" if active else "🟢 Standby (Using AGY Subscription)"
+    lines = [
+        "🔑 <b>Gemini API Key Fallback Settings</b>\n",
+        f"• <b>Fallback Toggle:</b> <code>{'Enabled' if enabled else 'Disabled'}</code>",
+        f"• <b>API Key:</b> <code>{escape_html(masked)}</code>",
+        f"• <b>Fallback Model:</b> <code>{escape_html(fb_model)}</code>",
+        f"• <b>Current Mode:</b> {mode_str}",
+    ]
+    if active and reset_iso:
+        lines.append(f"• <b>Subscription Reset:</b> <code>{escape_html(reset_iso)}</code> (auto-switches back)")
+    lines.append(
+        f"\n📊 <b>API Key Usage:</b> <code>{turns} turn(s)</code> · "
+        f"<code>{tot_tok:,} tokens</code> · <code>~${cost:.4f} USD</code>"
+    )
+    lines.append(
+        "\n💡 <i>To set or update your key:</i> <code>/apikey set YOUR_KEY</code> "
+        "<i>(your message will be auto-deleted for security).</i>"
+    )
+
+    toggle_btn = (
+        {"text": "⏸️ Disable Fallback", "callback_data": "apikey:off"}
+        if enabled
+        else {"text": "✅ Enable Fallback", "callback_data": "apikey:on"}
+    )
+    buttons: List[List[Dict[str, str]]] = [[toggle_btn]]
+    if active:
+        buttons.append([{"text": "🔄 Check Quota & Switch Back", "callback_data": "apikey:check"}])
+
+    model_row: List[Dict[str, str]] = []
+    for m in available_models:
+        mid = m["id"]
+        label = f"✓ {m['name']}" if mid == fb_model else m["name"]
+        model_row.append({"text": label, "callback_data": f"apikey:model:{mid}"})
+        if len(model_row) == 2:
+            buttons.append(model_row)
+            model_row = []
+    if model_row:
+        buttons.append(model_row)
+
+    buttons.append([
+        {"text": "🪙 Quota & Usage", "callback_data": "usage:refresh"},
+        {"text": "🧹 Reset API Stats", "callback_data": "apikey:reset_stats"},
+    ])
+    if not has_key:
+        lines.append("\n⚠️ <i>No API key saved yet. Send</i> <code>/apikey set AIza...</code> <i>to configure.</i>")
     return "\n".join(lines), {"inline_keyboard": buttons}
 
 

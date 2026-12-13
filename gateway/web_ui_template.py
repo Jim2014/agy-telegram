@@ -1366,6 +1366,31 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           <div class="settings-hint">Used for both Web UI Listen playback and Telegram voice notes.</div>
         </div>
       </div>
+      <div class="section-head"><h2>🔑 Gemini API Key Fallback</h2></div>
+      <div class="card">
+        <div class="settings-field">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+            <input type="checkbox" id="gemini-fb-enabled" style="width:auto;" />
+            <span>Enable Gemini API Key when subscription quota runs out</span>
+          </label>
+          <div class="settings-hint" id="gemini-fb-status">Loading status...</div>
+        </div>
+        <div class="settings-field">
+          <label for="gemini-fb-key">Gemini API Key</label>
+          <div style="display:flex;gap:8px;">
+            <input type="password" id="gemini-fb-key" placeholder="AIza... (leave blank to keep current)" autocomplete="off" />
+            <button type="button" class="btn compact" id="btn-gemini-fb-save">Save Key</button>
+          </div>
+          <div class="settings-hint" id="gemini-fb-key-hint">Saved securely on disk (0600). Auto-switches back when subscription resets.</div>
+        </div>
+        <div class="settings-field" style="margin-bottom:0;">
+          <label for="gemini-fb-model">Fallback Model</label>
+          <select id="gemini-fb-model"></select>
+        </div>
+        <div id="gemini-fb-actions" style="margin-top:10px;display:none;">
+          <button type="button" class="btn compact" id="btn-gemini-fb-check">🔄 Check Quota &amp; Switch Back</button>
+        </div>
+      </div>
       <div class="section-head"><h2>🧹 Conversation</h2></div>
       <div class="card">
         <div class="settings-hint" id="chat-reset-hint" style="margin:0 0 8px;">Start a fresh agy conversation for the active project. Message history stays available.</div>
@@ -1383,6 +1408,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       <div id="usage-credits"></div>
       <div class="section-head"><h2>📊 Active Session</h2></div>
       <div id="usage-session"></div>
+      <div class="section-head"><h2>🔑 Gemini API Key Usage</h2></div>
+      <div id="usage-api-fallback"></div>
     </section>
 
     <!-- SKILLS & ARTIFACTS PANEL -->
@@ -1879,6 +1906,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         loadSkills();
       }} else if (tab === "settings") {{
         loadModelsList(false);
+        loadGeminiFallbackSettings();
       }} else if (tab === "usage") {{
         loadUsage();
       }} else if (tab === "new-project") {{
@@ -2817,6 +2845,45 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             </div>
             <div class="settings-hint" style="margin-top:8px;">All projects: ${{esc(s.all_turns ?? 0)}} turns · ${{esc(s.all_tokens || "0")}} tokens</div>
           </div>`;
+
+        const gf = res.gemini_fallback || {{}};
+        const gu = gf.api_usage || {{}};
+        const gfMode = gf.active_fallback
+          ? "🟡 ACTIVE FALLBACK"
+          : (gf.enabled ? "🟢 Standby (AGY Subscription)" : "⚪ Disabled");
+        const gfCost = Number(gu.estimated_cost_usd || 0).toFixed(4);
+        document.getElementById("usage-api-fallback").innerHTML = `
+          <div class="card">
+            <div class="settings-hint" style="margin:0 0 8px;">Mode: <b>${{esc(gfMode)}}</b> · Key: <code>${{esc(gf.api_key_masked || "(not set)")}}</code> · Model: <code>${{esc(gf.fallback_model || "-")}}</code></div>
+            ${{gf.active_fallback && gf.reset_at_iso ? `<div class="settings-hint" style="margin:0 0 8px;">Auto switch-back after: <code>${{esc(gf.reset_at_iso)}}</code></div>` : ""}}
+            <div class="stat-grid">
+              <div class="stat"><div class="stat-v">${{esc(gu.total_turns ?? 0)}}</div><div class="stat-l">API Turns</div></div>
+              <div class="stat"><div class="stat-v">~$${{esc(gfCost)}}</div><div class="stat-l">Est. Spend (USD)</div></div>
+              <div class="stat"><div class="stat-v">${{esc(Number(gu.total_tokens || 0).toLocaleString())}}</div><div class="stat-l">Total Tokens</div></div>
+              <div class="stat"><div class="stat-v">${{esc(Number(gu.total_input_tokens || 0).toLocaleString())}} / ${{esc(Number(gu.total_output_tokens || 0).toLocaleString())}}</div><div class="stat-l">In / Out Tokens</div></div>
+            </div>
+            <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn compact" id="btn-usage-reset-api">🧹 Reset API Stats</button>
+              ${{gf.active_fallback ? `<button type="button" class="btn compact" id="btn-usage-check-quota">🔄 Check Quota &amp; Switch Back</button>` : ""}}
+            </div>
+          </div>`;
+        const resetApiBtn = document.getElementById("btn-usage-reset-api");
+        if (resetApiBtn) {{
+          resetApiBtn.onclick = async () => {{
+            await apiFetch("/api/settings/gemini-fallback", {{ method: "POST", body: JSON.stringify({{ action: "reset_usage" }}) }});
+            toast("API Key usage stats reset");
+            await loadUsage(false);
+          }};
+        }}
+        const checkQBtn = document.getElementById("btn-usage-check-quota");
+        if (checkQBtn) {{
+          checkQBtn.onclick = async () => {{
+            await apiFetch("/api/settings/gemini-fallback", {{ method: "POST", body: JSON.stringify({{ action: "check_quota" }}) }});
+            toast("Quota checked");
+            await loadUsage(true);
+            await loadGeminiFallbackSettings();
+          }};
+        }}
       }} catch (err) {{
         if (err.message !== "Authentication required") toast(err.message);
       }}
@@ -3036,6 +3103,72 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
     }}
 
+    function renderGeminiFallbackState(st, models) {{
+      if (!st) return;
+      const enEl = document.getElementById("gemini-fb-enabled");
+      const keyEl = document.getElementById("gemini-fb-key");
+      const modelEl = document.getElementById("gemini-fb-model");
+      const statusEl = document.getElementById("gemini-fb-status");
+      const actEl = document.getElementById("gemini-fb-actions");
+      if (enEl) enEl.checked = !!st.enabled;
+      if (keyEl) keyEl.placeholder = st.has_api_key ? `Saved: ${{st.api_key_masked}} (enter new key to replace)` : "AIza...";
+      if (modelEl && Array.isArray(models) && models.length) {{
+        modelEl.innerHTML = models.map((m) => `<option value="${{esc(m.id)}}">${{esc(m.name)}} (${{esc(m.desc)}})</option>`).join("");
+        modelEl.value = st.fallback_model || "gemini-2.5-flash";
+      }}
+      if (statusEl) {{
+        const modeTxt = st.active_fallback
+          ? `🟡 Active Fallback (since quota exhausted${{st.reset_at_iso ? ", resets " + st.reset_at_iso : ""}})`
+          : (st.enabled ? "🟢 Standby (AGY Subscription Active)" : "⚪ Disabled");
+        const u = st.api_usage || {{}};
+        const cost = Number(u.estimated_cost_usd || 0).toFixed(4);
+        statusEl.textContent = `${{modeTxt}} · API usage: ${{u.total_turns ?? 0}} turns, ~$$${{cost}} USD`;
+      }}
+      if (actEl) actEl.style.display = st.active_fallback ? "block" : "none";
+    }}
+
+    window.loadGeminiFallbackSettings = async function() {{
+      try {{
+        const res = await apiFetch("/api/settings/gemini-fallback");
+        renderGeminiFallbackState(res.status, res.available_models);
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }}
+    }};
+
+    async function updateGeminiFallback(payload, successMsg) {{
+      try {{
+        const res = await apiFetch("/api/settings/gemini-fallback", {{
+          method: "POST",
+          body: JSON.stringify(payload),
+        }});
+        renderGeminiFallbackState(res.status, res.available_models);
+        if (successMsg) toast(successMsg);
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }}
+    }}
+
+    document.getElementById("gemini-fb-enabled").addEventListener("change", (e) => {{
+      updateGeminiFallback({{ enabled: e.target.checked }}, e.target.checked ? "Gemini API fallback enabled" : "Gemini API fallback disabled");
+    }});
+    document.getElementById("btn-gemini-fb-save").addEventListener("click", () => {{
+      const keyInput = document.getElementById("gemini-fb-key");
+      const val = (keyInput.value || "").trim();
+      if (!val) {{
+        toast("Please enter a Gemini API Key first");
+        return;
+      }}
+      keyInput.value = "";
+      updateGeminiFallback({{ api_key: val }}, "Gemini API Key saved");
+    }});
+    document.getElementById("gemini-fb-model").addEventListener("change", (e) => {{
+      updateGeminiFallback({{ fallback_model: e.target.value }}, "Fallback model: " + e.target.value);
+    }});
+    document.getElementById("btn-gemini-fb-check").addEventListener("click", () => {{
+      updateGeminiFallback({{ action: "check_quota" }}, "Checked subscription quota");
+    }});
+
     document.getElementById("chat-sync-mode").addEventListener("change", (e) => {{
       const val = e.target.value;
       updateTelegramSyncMode({{ mode: val }}, "Telegram sync: " + val);
@@ -3053,6 +3186,72 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         if (err.message !== "Authentication required") toast(err.message);
       }}
     }}
+
+    function renderGeminiFallbackState(st, models) {{
+      if (!st) return;
+      const enEl = document.getElementById("gemini-fb-enabled");
+      const keyEl = document.getElementById("gemini-fb-key");
+      const modelEl = document.getElementById("gemini-fb-model");
+      const statusEl = document.getElementById("gemini-fb-status");
+      const actEl = document.getElementById("gemini-fb-actions");
+      if (enEl) enEl.checked = !!st.enabled;
+      if (keyEl) keyEl.placeholder = st.has_api_key ? `Saved: ${{st.api_key_masked}} (enter new key to replace)` : "AIza...";
+      if (modelEl && Array.isArray(models) && models.length) {{
+        modelEl.innerHTML = models.map((m) => `<option value="${{esc(m.id)}}">${{esc(m.name)}} (${{esc(m.desc)}})</option>`).join("");
+        modelEl.value = st.fallback_model || "gemini-2.5-flash";
+      }}
+      if (statusEl) {{
+        const modeTxt = st.active_fallback
+          ? `🟡 Active Fallback (since quota exhausted${{st.reset_at_iso ? ", resets " + st.reset_at_iso : ""}})`
+          : (st.enabled ? "🟢 Standby (AGY Subscription Active)" : "⚪ Disabled");
+        const u = st.api_usage || {{}};
+        const cost = Number(u.estimated_cost_usd || 0).toFixed(4);
+        statusEl.textContent = `${{modeTxt}} · API usage: ${{u.total_turns ?? 0}} turns, ~$$${{cost}} USD`;
+      }}
+      if (actEl) actEl.style.display = st.active_fallback ? "block" : "none";
+    }}
+
+    window.loadGeminiFallbackSettings = async function() {{
+      try {{
+        const res = await apiFetch("/api/settings/gemini-fallback");
+        renderGeminiFallbackState(res.status, res.available_models);
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }}
+    }};
+
+    async function updateGeminiFallback(payload, successMsg) {{
+      try {{
+        const res = await apiFetch("/api/settings/gemini-fallback", {{
+          method: "POST",
+          body: JSON.stringify(payload),
+        }});
+        renderGeminiFallbackState(res.status, res.available_models);
+        if (successMsg) toast(successMsg);
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }}
+    }}
+
+    document.getElementById("gemini-fb-enabled").addEventListener("change", (e) => {{
+      updateGeminiFallback({{ enabled: e.target.checked }}, e.target.checked ? "Gemini API fallback enabled" : "Gemini API fallback disabled");
+    }});
+    document.getElementById("btn-gemini-fb-save").addEventListener("click", () => {{
+      const keyInput = document.getElementById("gemini-fb-key");
+      const val = (keyInput.value || "").trim();
+      if (!val) {{
+        toast("Please enter a Gemini API Key first");
+        return;
+      }}
+      keyInput.value = "";
+      updateGeminiFallback({{ api_key: val }}, "Gemini API Key saved");
+    }});
+    document.getElementById("gemini-fb-model").addEventListener("change", (e) => {{
+      updateGeminiFallback({{ fallback_model: e.target.value }}, "Fallback model: " + e.target.value);
+    }});
+    document.getElementById("btn-gemini-fb-check").addEventListener("click", () => {{
+      updateGeminiFallback({{ action: "check_quota" }}, "Checked subscription quota");
+    }});
 
     document.getElementById("menu-model-select").addEventListener("change", (e) => {{
       updateSessionSettings({{ model: e.target.value || "" }}, "Model: " + (e.target.value || "default"));

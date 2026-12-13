@@ -120,6 +120,7 @@ class AgyBridge:
         self._current_model: Optional[str] = None
         self._current_effort: Optional[str] = None
         self._current_permission_preset: Optional[str] = None
+        self._current_settings_key: Optional[str] = None
 
     def is_running(self) -> bool:
         """Check if the agy process is currently running and active."""
@@ -154,6 +155,7 @@ class AgyBridge:
         effort: Optional[str] = None,
         working_dir: Optional[str] = None,
         permission_preset: Optional[str] = None,
+        extra_settings: Optional[Dict[str, Any]] = None,
     ) -> List[str]:
         """Construct command line arguments for running agy in stream-json mode."""
         eff_preset = normalize_permission_preset(permission_preset)
@@ -183,6 +185,9 @@ class AgyBridge:
 
         if effort and model_supports_effort(model):
             cmd.extend(["--effort", effort])
+
+        if extra_settings:
+            cmd.extend(["--settings", json.dumps(extra_settings, separators=(",", ":"), sort_keys=True)])
 
         return cmd
 
@@ -268,6 +273,7 @@ class AgyBridge:
         permission_preset: Optional[str] = None,
         followup_system_prompt: Optional[str] = None,
         extra_env: Optional[Dict[str, str]] = None,
+        extra_settings: Optional[Dict[str, Any]] = None,
     ) -> AsyncIterator[AgyEvent]:
         """Run agy CLI with stream-json input/output and yield streaming AgyEvent instances."""
         self._is_stopped = False
@@ -284,6 +290,7 @@ class AgyBridge:
         effective_dir = working_dir or self.default_working_dir
         effective_effort = effort if model_supports_effort(model) else None
         effective_preset = normalize_permission_preset(permission_preset)
+        settings_key = json.dumps(extra_settings, separators=(",", ":"), sort_keys=True) if extra_settings else None
         can_reuse = (
             self.is_running()
             and self._current_process is not None
@@ -294,6 +301,7 @@ class AgyBridge:
             and self._current_model == model
             and self._current_effort == effective_effort
             and self._current_permission_preset == effective_preset
+            and self._current_settings_key == settings_key
             and self._reader_task is not None
             and not self._reader_task.done()
         )
@@ -342,6 +350,7 @@ class AgyBridge:
                 effort=effort,
                 working_dir=effective_dir,
                 permission_preset=effective_preset,
+                extra_settings=extra_settings,
             )
             if effective_dir:
                 Path(effective_dir).mkdir(parents=True, exist_ok=True)
@@ -369,6 +378,7 @@ class AgyBridge:
                 self._current_model = model
                 self._current_effort = effective_effort
                 self._current_permission_preset = effective_preset
+                self._current_settings_key = settings_key
                 self._reader_task = asyncio.create_task(self._stdout_reader(process))
             except FileNotFoundError:
                 err_msg = f"agy binary not found at: {self.agy_bin}"

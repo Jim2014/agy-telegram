@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Set, Tuple
 
 from gateway.agy_bridge import AgyBridge
+from gateway.quota_fallback import QuotaFallbackManager, is_quota_exhausted_error
 from gateway.config import COMPACT_TURN_REMINDER
 from gateway.control_plane import ControlPlaneDB, install_project_bus_rule
 from gateway.event_bus import EventBus
@@ -119,7 +120,102 @@ class GatewayCore:
         self._closed_turn_ids: List[str] = []
         self._seen_live_event_ids: List[str] = []
         self._quota_fetcher: Optional[Callable[[Optional[str]], Any]] = None
+        fallback_file = getattr(config, "gemini_fallback_file", "") or str(self._runtime_dir / "gemini_fallback.json")
+        self.quota_fallback = QuotaFallbackManager(
+            state_file=fallback_file,
+            initial_api_key=str(getattr(config, "gemini_api_key", "") or ""),
+            initial_enabled=getattr(config, "gemini_fallback_enabled", None),
+            initial_model=getattr(config, "gemini_fallback_model", None),
+        )
+        self._on_quota_restored: Optional[Callable[[Dict[str, Any]], Any]] = None
+        self._quota_monitor_task: Optional[asyncio.Task] = None
         self.event_bus.add_listener(self._on_live_turn_event)
+
+    def set_on_quota_restored(self, callback: Optional[Callable[[Dict[str, Any]], Any]]) -> None:
+        """Register async callback invoked when subscription quota recovers and auto-switches back."""
+        self._on_quota_restored = callback
+
+    async def _fetch_agy_usage_json(self) -> Optional[Dict[str, Any]]:
+        """Query `agy --print /usage` in read-only mode to inspect subscription quota buckets."""
+        agy_bin = self.config.get_resolved_agy_bin()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                agy_bin,
+                "--output-format",
+                "stream-json",
+                "--print",
+                "/usage",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+            for line in stdout_b.decode("utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                    if isinstance(data, dict) and "command" in data:
+                        return data
+                except Exception:
+                    continue
+        except Exception as e:
+            logger.debug("Quota monitor _fetch_agy_usage_json failed: %s", e)
+        return None
+
+    def start_quota_monitor(self) -> None:
+        """Start background loop that switches back to AGY subscription once quota resets."""
+        if self._quota_monitor_task and not self._quota_monitor_task.done():
+            return
+        self._quota_monitor_task = asyncio.create_task(self._quota_monitor_loop())
+
+    async def stop_quota_monitor(self) -> None:
+        """Stop background quota monitor loop cleanly."""
+        if self._quota_monitor_task and not self._quota_monitor_task.done():
+            self._quota_monitor_task.cancel()
+            try:
+                await self._quota_monitor_task
+            except asyncio.CancelledError:
+                pass
+        self._quota_monitor_task = None
+
+    async def _quota_monitor_loop(self) -> None:
+        """Background monitor: sleeps until reset_at_ts (or 300s) when fallback is active, then checks recovery."""
+        while True:
+            try:
+                if not self.quota_fallback.state.active_fallback:
+                    await asyncio.sleep(60.0)
+                    continue
+                reset_ts = self.quota_fallback.state.reset_at_ts
+                now = time.time()
+                if reset_ts is not None and now < reset_ts:
+                    sleep_sec = min(max(10.0, reset_ts - now + 10.0), 300.0)
+                    await asyncio.sleep(sleep_sec)
+                    continue
+                res = await self.quota_fallback.check_and_sync_quota(self._fetch_agy_usage_json)
+                if res.get("switched_back"):
+                    logger.info("Subscription quota restored; auto-switched back from Gemini API Key fallback.")
+                    self.event_bus.publish(
+                        event_type="quota.restored",
+                        project="global",
+                        chat_id=0,
+                        turn_id="",
+                        source="system",
+                        payload=res.get("status", {}),
+                    )
+                    if self._on_quota_restored is not None:
+                        try:
+                            maybe_coro = self._on_quota_restored(res)
+                            if asyncio.iscoroutine(maybe_coro):
+                                await maybe_coro
+                        except Exception as cb_err:
+                            logger.warning("on_quota_restored callback failed: %s", cb_err)
+                await asyncio.sleep(300.0)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.warning("Quota monitor loop error: %s", e)
+                await asyncio.sleep(120.0)
 
     def set_quota_fetcher(self, fetcher: Optional[Callable[[Optional[str]], Any]]) -> None:
         """Register an optional async callback returning quota_5h/quota_5d for a model."""
@@ -993,6 +1089,10 @@ class GatewayCore:
         turn_error = ""
         conv_id = proj_conv_id or ""
 
+        provider, run_model, fallback_settings, fallback_env = self.quota_fallback.get_execution_overrides(
+            effective_model
+        )
+
         try:
             net_info = await asyncio.to_thread(
                 resolve_gateway_network_info,
@@ -1004,98 +1104,170 @@ class GatewayCore:
                 "AGY_HOST_MODE": str(net_info.get("mode") or "lan"),
                 "AGY_PUBLIC_HOST": str(net_info.get("host") or ""),
             }
-            async for event in bridge.run_streaming(
-                prompt=prompt,
-                conversation_id=proj_conv_id,
-                working_dir=effective_dir,
-                model=effective_model,
-                effort=effective_effort,
-                permission_preset=effective_perm,
-                extra_env=turn_extra_env,
-            ):
-                if event.type == "init":
-                    if event.conversation_id:
-                        conv_id = event.conversation_id
-                        self.session_manager.set_conversation_id(chat_id, conv_id, project_name=target_proj)
-                    self.event_bus.publish(
-                        event_type="turn.init",
-                        project=target_proj,
-                        chat_id=chat_id,
-                        turn_id=turn_trace_id,
-                        source=source,
-                        payload={"conversation_id": event.conversation_id},
-                    )
-                    yield {"type": "init", "conversation_id": event.conversation_id}
+            if fallback_env:
+                turn_extra_env.update(fallback_env)
 
-                elif event.type == "tool":
-                    step_payload = event.payload if isinstance(event.payload, dict) else {}
-                    err_detail = str(
-                        step_payload.get("error")
-                        or step_payload.get("message")
-                        or step_payload.get("content")
-                        or ""
-                    ).strip()
-                    if not err_detail and isinstance(event.tool_info, dict):
+            for attempt in range(2):
+                if attempt > 0:
+                    final_text = ""
+                    tools_used.clear()
+                    permission_denials.clear()
+                    turn_status = "SUCCESS"
+                    turn_error = ""
+
+                quota_retry_needed = False
+                async for event in bridge.run_streaming(
+                    prompt=prompt,
+                    conversation_id=proj_conv_id,
+                    working_dir=effective_dir,
+                    model=run_model,
+                    effort=effective_effort,
+                    permission_preset=effective_perm,
+                    extra_env=turn_extra_env,
+                    extra_settings=fallback_settings,
+                ):
+                    if event.type == "init":
+                        if event.conversation_id:
+                            conv_id = event.conversation_id
+                            self.session_manager.set_conversation_id(chat_id, conv_id, project_name=target_proj)
+                        self.event_bus.publish(
+                            event_type="turn.init",
+                            project=target_proj,
+                            chat_id=chat_id,
+                            turn_id=turn_trace_id,
+                            source=source,
+                            payload={"conversation_id": event.conversation_id},
+                        )
+                        yield {"type": "init", "conversation_id": event.conversation_id}
+
+                    elif event.type == "tool":
+                        step_payload = event.payload if isinstance(event.payload, dict) else {}
                         err_detail = str(
-                            event.tool_info.get("error") or event.tool_info.get("message") or ""
+                            step_payload.get("error")
+                            or step_payload.get("message")
+                            or step_payload.get("content")
+                            or ""
                         ).strip()
-                    low_err = err_detail.lower()
-                    if "permission check failed" in low_err or "denied permission" in low_err:
-                        permission_denials.append(err_detail)
-                    raw_summary = format_tool_summary(
-                        event.tool_name or "tool",
-                        event.tool_state or "ACTIVE",
-                        event.tool_info or {},
-                        duration_seconds=event.duration_seconds,
-                    )
-                    plain_sum = html_to_plain(raw_summary)
-                    if plain_sum and event.tool_state in ("DONE", "ERROR"):
-                        tools_used.append(plain_sum)
-                    tool_payload = {
-                        "step_index": event.step_index,
-                        "tool_name": event.tool_name,
-                        "state": event.tool_state,
-                        "duration_seconds": event.duration_seconds,
-                        "summary": plain_sum,
-                    }
-                    ev_tool = self.event_bus.publish(
-                        event_type="turn.tool",
-                        project=target_proj,
-                        chat_id=chat_id,
-                        turn_id=turn_trace_id,
-                        source=source,
-                        payload=tool_payload,
-                    )
-                    self._update_live_turn_from_event(ev_tool)
-                    yield {"type": "tool", **tool_payload}
+                        if not err_detail and isinstance(event.tool_info, dict):
+                            err_detail = str(
+                                event.tool_info.get("error") or event.tool_info.get("message") or ""
+                            ).strip()
+                        low_err = err_detail.lower()
+                        if "permission check failed" in low_err or "denied permission" in low_err:
+                            permission_denials.append(err_detail)
+                        raw_summary = format_tool_summary(
+                            event.tool_name or "tool",
+                            event.tool_state or "ACTIVE",
+                            event.tool_info or {},
+                            duration_seconds=event.duration_seconds,
+                        )
+                        plain_sum = html_to_plain(raw_summary)
+                        if plain_sum and event.tool_state in ("DONE", "ERROR"):
+                            tools_used.append(plain_sum)
+                        tool_payload = {
+                            "step_index": event.step_index,
+                            "tool_name": event.tool_name,
+                            "state": event.tool_state,
+                            "duration_seconds": event.duration_seconds,
+                            "summary": plain_sum,
+                        }
+                        ev_tool = self.event_bus.publish(
+                            event_type="turn.tool",
+                            project=target_proj,
+                            chat_id=chat_id,
+                            turn_id=turn_trace_id,
+                            source=source,
+                            payload=tool_payload,
+                        )
+                        self._update_live_turn_from_event(ev_tool)
+                        yield {"type": "tool", **tool_payload}
 
-                elif event.type in ("checkpoint", "step_update"):
-                    yield {"type": "status", "text": "Thinking..."}
+                    elif event.type in ("checkpoint", "step_update"):
+                        yield {"type": "status", "text": "Thinking..."}
 
-                elif event.type == "text_delta":
-                    final_text += event.text_delta
-                    ev_delta = self.event_bus.publish(
-                        event_type="turn.delta",
-                        project=target_proj,
-                        chat_id=chat_id,
-                        turn_id=turn_trace_id,
-                        source=source,
-                        payload={"text": event.text_delta},
-                    )
-                    self._update_live_turn_from_event(ev_delta)
-                    yield {"type": "text_delta", "text": event.text_delta}
+                    elif event.type == "text_delta":
+                        final_text += event.text_delta
+                        ev_delta = self.event_bus.publish(
+                            event_type="turn.delta",
+                            project=target_proj,
+                            chat_id=chat_id,
+                            turn_id=turn_trace_id,
+                            source=source,
+                            payload={"text": event.text_delta},
+                        )
+                        self._update_live_turn_from_event(ev_delta)
+                        yield {"type": "text_delta", "text": event.text_delta}
 
-                elif event.type == "result":
-                    if event.response:
-                        final_text = event.response
-                    if event.conversation_id:
-                        conv_id = event.conversation_id
-                        self.session_manager.set_conversation_id(chat_id, conv_id, project_name=target_proj)
-                    dur_sec = float(event.duration_seconds or 0.0)
-                    usage_stats = event.usage or {}
-                    if event.status == "ERROR":
+                    elif event.type == "result":
+                        if event.response:
+                            final_text = event.response
+                        if event.conversation_id:
+                            conv_id = event.conversation_id
+                            self.session_manager.set_conversation_id(chat_id, conv_id, project_name=target_proj)
+                        dur_sec = float(event.duration_seconds or 0.0)
+                        usage_stats = event.usage or {}
+                        if event.status == "ERROR":
+                            err_msg = event.response or "Execution failed"
+                            if (
+                                attempt == 0
+                                and provider == "agy"
+                                and self.quota_fallback.state.enabled
+                                and self.quota_fallback.has_api_key()
+                                and is_quota_exhausted_error(err_msg)
+                            ):
+                                self.quota_fallback.activate_fallback(reason=err_msg[:200])
+                                await self.quota_fallback.check_and_sync_quota(self._fetch_agy_usage_json)
+                                provider, run_model, fallback_settings, fallback_env = (
+                                    self.quota_fallback.get_execution_overrides(effective_model)
+                                )
+                                if fallback_env:
+                                    turn_extra_env.update(fallback_env)
+                                quota_retry_needed = True
+                                yield {
+                                    "type": "status",
+                                    "text": "⚡ 订阅额度已耗尽，已自动切换至 Gemini API Key 模式重试...",
+                                }
+                                break
+                            turn_status = "ERROR"
+                            turn_error = err_msg
+                            self.event_bus.publish(
+                                event_type="turn.error",
+                                project=target_proj,
+                                chat_id=chat_id,
+                                turn_id=turn_trace_id,
+                                source=source,
+                                payload={"error": turn_error},
+                            )
+                            yield {"type": "error", "error": turn_error}
+                        break
+
+                    elif event.type == "error":
+                        err_msg = event.response or "Bridge error"
+                        if (
+                            attempt == 0
+                            and provider == "agy"
+                            and self.quota_fallback.state.enabled
+                            and self.quota_fallback.has_api_key()
+                            and is_quota_exhausted_error(err_msg)
+                        ):
+                            self.quota_fallback.activate_fallback(reason=err_msg[:200])
+                            await self.quota_fallback.check_and_sync_quota(self._fetch_agy_usage_json)
+                            provider, run_model, fallback_settings, fallback_env = (
+                                self.quota_fallback.get_execution_overrides(effective_model)
+                            )
+                            if fallback_env:
+                                turn_extra_env.update(fallback_env)
+                            quota_retry_needed = True
+                            yield {
+                                "type": "status",
+                                "text": "⚡ 订阅额度已耗尽，已自动切换至 Gemini API Key 模式重试...",
+                            }
+                            break
                         turn_status = "ERROR"
-                        turn_error = event.response or "Execution failed"
+                        turn_error = err_msg
+                        low_turn_err = turn_error.lower()
+                        if "permission check failed" in low_turn_err or "denied permission" in low_turn_err:
+                            permission_denials.append(turn_error)
                         self.event_bus.publish(
                             event_type="turn.error",
                             project=target_proj,
@@ -1105,24 +1277,13 @@ class GatewayCore:
                             payload={"error": turn_error},
                         )
                         yield {"type": "error", "error": turn_error}
+                        break
+
+                if not quota_retry_needed:
                     break
 
-                elif event.type == "error":
-                    turn_status = "ERROR"
-                    turn_error = event.response or "Bridge error"
-                    low_turn_err = turn_error.lower()
-                    if "permission check failed" in low_turn_err or "denied permission" in low_turn_err:
-                        permission_denials.append(turn_error)
-                    self.event_bus.publish(
-                        event_type="turn.error",
-                        project=target_proj,
-                        chat_id=chat_id,
-                        turn_id=turn_trace_id,
-                        source=source,
-                        payload={"error": turn_error},
-                    )
-                    yield {"type": "error", "error": turn_error}
-                    break
+            if provider == "gemini" and turn_status == "SUCCESS":
+                self.quota_fallback.record_api_usage(run_model or "", usage_stats)
 
             parsed = extract_turn_protocols(final_text, default_source=target_proj, trace_id=turn_trace_id)
             clean_reply = parsed["clean_text"]
@@ -1143,7 +1304,8 @@ class GatewayCore:
             )
             active_stats = self.session_manager.get_active_stats(chat_id, project_name=target_proj)
             reply_meta: Dict[str, Any] = {
-                "model": effective_model or "default",
+                "model": run_model or effective_model or "default",
+                "provider": provider,
                 "effort": effective_effort or "default",
                 "tokens": turn_tokens,
                 "conv_tokens": int(active_stats.get("total_tokens") or 0),

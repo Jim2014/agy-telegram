@@ -25,6 +25,7 @@ from gateway.message_formatter import (
 )
 from gateway.ui_keyboards import (
     build_artifacts_keyboard,
+    build_apikey_keyboard,
     build_board_keyboard,
     build_busy_mode_keyboard,
     build_effort_keyboard,
@@ -40,6 +41,7 @@ from gateway.ui_keyboards import (
     build_voice_keyboard,
     fetch_agy_models,
 )
+from gateway.quota_fallback import AVAILABLE_FALLBACK_MODELS
 
 logger = logging.getLogger(__name__)
 
@@ -1065,6 +1067,35 @@ async def handle_cmd_usage(
     if not usage_data and not credits_data:
         lines.append("⚠️ <i>Could not fetch real-time quota from agy. Check CLI authentication.</i>\n")
 
+    qf = getattr(bot, "quota_fallback", None)
+    if qf is not None:
+        if usage_data:
+            async def _pre_fetched() -> Optional[Dict[str, Any]]:
+                return usage_data
+            await qf.check_and_sync_quota(_pre_fetched)
+        st = qf.get_public_status()
+        u = st.get("api_usage") or {}
+        mode_tag = "🟡 ACTIVE FALLBACK" if st.get("active_fallback") else ("🟢 Standby" if st.get("enabled") else "⚪ Disabled")
+        lines.append("🔑 <b>Gemini API Key Fallback &amp; Usage:</b>")
+        lines.append(
+            f"• <b>Status:</b> <code>{mode_tag}</code> · <b>Key:</b> <code>{escape_html(str(st.get('api_key_masked') or '(not set)'))}</code>"
+        )
+        lines.append(f"• <b>Fallback Model:</b> <code>{escape_html(str(st.get('fallback_model') or ''))}</code>")
+        if st.get("active_fallback") and st.get("reset_at_iso"):
+            local_fb_reset = format_local_reset_time(str(st.get("reset_at_iso")))
+            lines.append(f"• <b>Auto Switch-Back:</b> <code>{escape_html(local_fb_reset or str(st.get('reset_at_iso')))}</code>")
+        in_tok = int(u.get("total_input_tokens", 0) or 0)
+        out_tok = int(u.get("total_output_tokens", 0) or 0)
+        think_tok = int(u.get("total_thinking_tokens", 0) or 0)
+        tot_tok = int(u.get("total_tokens", 0) or 0)
+        turns = int(u.get("total_turns", 0) or 0)
+        cost = float(u.get("estimated_cost_usd", 0.0) or 0.0)
+        lines.append(
+            f"• <b>API Usage:</b> <code>{turns} turn(s)</code> · <code>{tot_tok:,} tokens</code> "
+            f"(in: <code>{in_tok:,}</code>, out: <code>{out_tok:,}</code>, think: <code>{think_tok:,}</code>)"
+        )
+        lines.append(f"• <b>Est. Spend:</b> <code>~${cost:.4f} USD</code>\n")
+
     session = bot.session_manager.get_session(chat_id)
     proj_name = session.active_project or "default"
     proj = session.projects.get(proj_name, {})
@@ -1095,6 +1126,57 @@ async def handle_cmd_usage(
         )
     else:
         await bot._safe_send_message(chat_id=chat_id, text=text, reply_markup=reply_markup, reply_to_message_id=reply_to_id)
+
+
+async def handle_cmd_apikey(
+    bot: Any,
+    chat_id: int,
+    arg: str = "",
+    edit_message_id: Optional[int] = None,
+    message_id: Optional[int] = None,
+) -> None:
+    """Configure Gemini API Key fallback, enable/disable toggle, and fallback model."""
+    qf = getattr(bot, "quota_fallback", None)
+    if qf is None:
+        await bot._safe_send_message(chat_id=chat_id, text="⚠️ QuotaFallbackManager is not initialized.")
+        return
+
+    raw_arg = (arg or "").strip()
+    lower_arg = raw_arg.lower()
+
+    if lower_arg.startswith("set "):
+        new_key = raw_arg[4:].strip()
+        if new_key:
+            qf.set_api_key(new_key)
+            if message_id:
+                try:
+                    await bot.client.delete_message(chat_id=chat_id, message_id=message_id)
+                except Exception:
+                    pass
+    elif lower_arg in ("on", "enable", "true", "1"):
+        qf.set_enabled(True)
+    elif lower_arg in ("off", "disable", "false", "0"):
+        qf.set_enabled(False)
+    elif lower_arg == "reset":
+        qf.reset_api_usage()
+    elif lower_arg == "check":
+        if hasattr(bot, "core"):
+            await qf.check_and_sync_quota(bot.core._fetch_agy_usage_json)
+    elif lower_arg.startswith("model "):
+        m_val = raw_arg[6:].strip()
+        if m_val:
+            qf.set_fallback_model(m_val)
+
+    text, reply_markup = build_apikey_keyboard(qf.get_public_status(), AVAILABLE_FALLBACK_MODELS)
+    if edit_message_id:
+        await bot._safe_edit_message_text(
+            chat_id=chat_id,
+            message_id=edit_message_id,
+            text=text,
+            reply_markup=reply_markup,
+        )
+    else:
+        await bot._safe_send_message(chat_id=chat_id, text=text, reply_markup=reply_markup)
 
 
 async def handle_cmd_skills(
@@ -1509,6 +1591,31 @@ async def handle_callback_query(bot: Any, callback_query: Dict[str, Any]) -> Non
     elif data in ("usage:show", "usage:refresh"):
         await bot._safe_answer_callback_query(cq_id, text="Refreshing quota...")
         await handle_cmd_usage(bot, chat_id, edit_message_id=message_id)
+
+    elif data == "apikey:show":
+        await bot._safe_answer_callback_query(cq_id)
+        await handle_cmd_apikey(bot, chat_id, edit_message_id=message_id)
+
+    elif data == "apikey:on":
+        await bot._safe_answer_callback_query(cq_id, text="API Key fallback enabled")
+        await handle_cmd_apikey(bot, chat_id, arg="on", edit_message_id=message_id)
+
+    elif data == "apikey:off":
+        await bot._safe_answer_callback_query(cq_id, text="API Key fallback disabled")
+        await handle_cmd_apikey(bot, chat_id, arg="off", edit_message_id=message_id)
+
+    elif data == "apikey:check":
+        await bot._safe_answer_callback_query(cq_id, text="Checking subscription quota...")
+        await handle_cmd_apikey(bot, chat_id, arg="check", edit_message_id=message_id)
+
+    elif data == "apikey:reset_stats":
+        await bot._safe_answer_callback_query(cq_id, text="API Key usage stats reset")
+        await handle_cmd_apikey(bot, chat_id, arg="reset", edit_message_id=message_id)
+
+    elif data.startswith("apikey:model:"):
+        m_val = data[13:].strip()
+        await bot._safe_answer_callback_query(cq_id, text=f"Fallback model: {m_val}")
+        await handle_cmd_apikey(bot, chat_id, arg=f"model {m_val}", edit_message_id=message_id)
 
     elif data == "skills:show":
         await bot._safe_answer_callback_query(cq_id)
