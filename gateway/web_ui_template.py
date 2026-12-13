@@ -1116,6 +1116,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       <a id="btn-proj-app-link" class="btn compact" target="_blank" rel="noopener noreferrer" style="display:none;flex:0 0 auto;text-decoration:none;" title="Open project web app">🌐</a>
       <select id="chat-sync-mode" aria-label="Telegram Sync Mode">
         <option value="summary">TG: Summary</option>
+        <option value="link_only">TG: Link Only</option>
         <option value="full">TG: Full</option>
         <option value="off">TG: Off</option>
       </select>
@@ -2047,7 +2048,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       const syncMode = res.telegram_sync_mode || "summary";
       const syncSel = document.getElementById("chat-sync-mode");
       if (syncSel) {{
-        syncSel.value = ["summary", "full", "off"].includes(syncMode) ? syncMode : "off";
+        syncSel.value = ["summary", "link_only", "full", "off"].includes(syncMode) ? syncMode : "off";
       }}
 
       const usage = res.usage || {{}};
