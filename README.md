@@ -335,6 +335,20 @@ LAN_MEDIA_BIND=0.0.0.0
 # LAN_MEDIA_PUBLIC_HOST=tailscale  # Optional: explicit IP/MagicDNS host or 'tailscale'
 LAN_MEDIA_STORE_FILE=runtime/lan_media_tokens.json
 
+# Optional Parallel Mobile Web UI (enable for LAN/Tailscale browser cockpit)
+WEB_UI_ENABLED=true
+WEB_UI_PORT=8765
+WEB_UI_BIND=0.0.0.0              # '127.0.0.1', '0.0.0.0', or 'tailscale'
+# WEB_UI_PUBLIC_HOST=tailscale     # Empty for local LAN IP, 'tailscale', or explicit host
+WEB_UI_TOKEN_FILE=runtime/web_ui_token.txt
+TELEGRAM_SYNC_WEB_TURNS=summary    # summary | link_only | full | off
+
+# Optional Gemini API Key Fallback (or configure dynamically in Web UI Settings / /apikey)
+# GEMINI_API_KEY=
+# GEMINI_FALLBACK_ENABLED=false
+# GEMINI_FALLBACK_MODEL=gemini-4-hydrogen-medium
+# GEMINI_FALLBACK_FILE=runtime/gemini_fallback.json
+
 # Logging level (INFO / DEBUG) and runtime file paths
 LOG_LEVEL=INFO
 LOG_FILE=runtime/gateway.log
@@ -405,15 +419,17 @@ tail -f -n 50 runtime/errors.log
 tail -f -n 50 runtime/watchdog.log
 ```
 
-### 4. First Chat in Telegram
+### 4. First Chat in Telegram & Mobile Web UI
 
 1. Open the bot link provided by `@BotFather` (`https://t.me/<your_bot_username>`) in Telegram and tap **Start** (or send `/help`).
 2. You should see the interactive **agy-telegram Command Center** with quick-action buttons.
-3. Send any prompt directly (for example: `Summarize this repository`) — on first message, a `default` project is created at `AGY_WORKING_DIR`.
-4. Useful first-time setup commands in Telegram:
-   - `/new myapp /path/to/your/project` — create and switch to another project workspace
-   - `/model` — inspect and select models auto-discovered from `agy models`
-   - `/effort` — choose reasoning depth (`low`, `medium`, `high`)
+3. **Open the Mobile Web UI (if `WEB_UI_ENABLED=true`)**: Send `/web` in Telegram to get direct clickable **LAN** and **Tailscale** links (plus links to any registered project web apps), or open `http://<LAN-or-Tailscale-IP>:8765` in your mobile browser and unlock using the token in `runtime/web_ui_token.txt` (printed on startup).
+4. Send any prompt directly in either the Web UI or Telegram (for example: `Summarize this repository`) — on first message, a `default` project is created at `AGY_WORKING_DIR`.
+5. Useful first-time setup commands & controls:
+   - `/new myapp /path/to/your/project` (or `+ New Project` in Web UI) — create and switch to another project workspace
+   - `/model` & `/effort` (or Web UI `⚙️ Settings`) — select models and reasoning depth (`low`, `medium`, `high`)
+   - `/apikey` (or Web UI `⚙️ Settings`) — configure Gemini API Key fallback and auto-switch-back
+   - `/web [lan|tailscale]` — switch active host mode and get mobile links to Web UI & running sub-apps
    - `/voice` & `/html` — configure spoken voice notes and automatic HTML report attachments
 
 ---
@@ -422,7 +438,7 @@ tail -f -n 50 runtime/watchdog.log
 
 ### Adaptive Slash Menu & Interactive Controls
 
-- **Adaptive Pure-LRU Command Menu**: All 26 commands are registered in the Telegram `/` menu. `/help` stays pinned at position 0, while the most recently used commands automatically float to the top per chat.
+- **Adaptive Pure-LRU Command Menu**: All slash commands are registered in the Telegram `/` menu. `/help` stays pinned at position 0, while the most recently used commands automatically float to the top per chat.
 - **Pinned Workspace Status Banner (`/pin`)**: Keeps a live pinned status banner at the top of the chat displaying active project, workspace path, model, token totals, uptime, and quick-action buttons (`[ 📊 Status ]`, `[ 📁 Projects ]`, `[ 🪙 Quota ]`, `[ 📖 Help ]`).
 - **Interactive Decision & Action Buttons (`[AGY_ACTIONS]`)**: Renders one-tap inline buttons under responses when `ask_question` or `[AGY_ACTIONS]` blocks are returned.
 - **Expandable Tool Progress (`<blockquote expandable>`)**: Keeps long tool logs compact on mobile while letting you expand details in place.
@@ -467,6 +483,8 @@ tail -f -n 50 runtime/watchdog.log
 | `/heartbeat <spec> \| <prompt>` | Create a quiet workspace health check (`HEARTBEAT_OK` suppresses alert notifications) | `/heartbeat 15m \| Check disk` |
 | `/board [subcommand]` | View Control Board & export HTML dashboard, pause/resume/stop projects, set roles, or install `agy-bus` rules (`init`) | `/board` or `/board pause news` |
 | `/digest [hours\|schedule\|off]` | Generate a zero-token System Digest or schedule recurring system reports | `/digest` or `/digest schedule 0 9 * * *` |
+| `/web [lan\|tailscale]` | Get clickable LAN & Tailscale links to the Web UI and registered project web apps | `/web` or `/web tailscale` |
+| `/restart` | Gracefully restart the gateway (defers until active turns finish) | `/restart` |
 | `/logs` or `/traces` | Inspect recent `runtime/errors.log` warnings/errors or `runtime/traces.jsonl` spans inline | `/logs` or `/traces 20` |
 | `/stop` | Interrupt the active `agy` subprocess and clear any queued prompts | `/stop` |
 | `/reset` | Clear `conversation_id` and reset turn/token counters for the active project | `/reset` |
