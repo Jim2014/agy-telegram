@@ -42,12 +42,12 @@ A lightweight, dual-channel **Mobile Web Cockpit & Telegram Gateway** for intera
       <img src="docs/demo_webui.gif" alt="agy-telegram mobile web ui cockpit demo" width="240" />
     </td>
     <td align="center" width="33%">
-      <strong>Interactive Controls &amp; Quota Monitor</strong><br />
+      <strong>Telegram: Interactive Controls &amp; Quota</strong><br />
       <sub>Adaptive <code>/</code> menu &middot; <code>/model</code> &middot; <code>/effort</code> &middot; <code>/usage</code></sub><br /><br />
       <img src="docs/demo_controls.gif" alt="agy-telegram interactive controls and quota demo" width="240" />
     </td>
     <td align="center" width="33%">
-      <strong>Cross-Project <code>AGY_IPC</code> &amp; Pinned Tasks</strong><br />
+      <strong>Telegram: Cross-Project <code>AGY_IPC</code> &amp; Tasks</strong><br />
       <sub>Multi-workspace dispatch &middot; live pinned status &middot; expandable tool trace</sub><br /><br />
       <img src="docs/demo_ipc.gif" alt="agy-telegram cross-project IPC and pinned background tasks demo" width="240" />
     </td>
