@@ -307,15 +307,13 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       border-top: 1px solid var(--border);
       padding-top: 8px;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 8px;
     }}
     .nav-session-meta {{
-      flex: 1 1 auto;
+      flex: 1 1 100%;
       min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
       font-size: 11px;
       color: var(--muted);
       word-break: break-word;
@@ -1322,7 +1320,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     <!-- SETTINGS PANEL -->
     <section id="panel-settings" class="panel" role="tabpanel">
-      <div class="section-head"><h2>⚙️ Session Settings</h2></div>
+      <div class="section-head"><h2>⚙️ Session Settings</h2><span id="settings-agy-ver" class="mono muted" style="font-size:12px;"></span></div>
       <div class="card">
         <div class="settings-field">
           <label for="menu-model-select">Model</label>
@@ -2095,6 +2093,10 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         const tokens = Number(usage.tokens || 0);
         const agyVer = res.agy_version ? ` · agy v${{res.agy_version}}` : "";
         usageEl.textContent = `${{turns}} turns · ${{fmtCompactNum(tokens)}} tok${{agyVer}}`;
+      }}
+      const settingsVerEl = document.getElementById("settings-agy-ver");
+      if (settingsVerEl) {{
+        settingsVerEl.textContent = res.agy_version ? `agy v${{res.agy_version}}` : "";
       }}
 
       const projects = res.projects || [];
