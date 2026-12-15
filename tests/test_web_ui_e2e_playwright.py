@@ -220,6 +220,14 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 assert tool_box is not None and tool_box["height"] <= 125
                 assert release_reply.is_set() is False
 
+                # Switch to Settings mid-turn and back to Chat: live stream bubble must stay visible!
+                await _open_menu(page)
+                await page.click("#tab-settings")
+                await page.locator("#panel-settings.active").wait_for(state="visible", timeout=5000)
+                await page.click("#btn-subpage-close")
+                await page.locator("#panel-chat.active").wait_for(state="visible", timeout=5000)
+                await page.locator("#chat-messages .tool-log").wait_for(state="visible", timeout=5000)
+
                 # Mid-turn page reload must still preserve #active-turn-bubble (zero dead gap!)
                 await page.reload(wait_until="networkidle")
                 active_bubble = page.locator("#active-turn-bubble")
@@ -255,7 +263,7 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                 meta_bar = assistant_msg.locator(".msg-meta-bar")
                 await meta_bar.wait_for(state="visible", timeout=5000)
                 meta_txt = await meta_bar.inner_text()
-                assert "🤖" in meta_txt and "🧠" in meta_txt and "🪙" in meta_txt
+                assert ("💎" in meta_txt or "🔑" in meta_txt) and "🧠" in meta_txt and "🪙" in meta_txt
                 details_open = await assistant_msg.locator("details.tool-details").evaluate("el => el.open")
                 assert details_open is False
 

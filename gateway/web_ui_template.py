@@ -1899,10 +1899,17 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         state.activeProject = projOverride;
       }}
       if (tab === "chat") {{
+        const curProj = state.activeProject || document.getElementById("chat-project-select").value || "";
         if (state.activeProject) {{
           document.getElementById("chat-project-select").value = state.activeProject;
         }}
-        loadChatHistory();
+        const chatBox = document.getElementById("chat-messages");
+        if (isProjectStreaming(curProj) && chatBox && chatBox.children.length > 0) {{
+          syncChatComposerControls(curProj);
+          autoScrollChat(chatBox, true);
+        }} else {{
+          loadChatHistory();
+        }}
       }} else if (tab === "files") {{
         loadFiles(state.filesPath || "");
       }} else if (tab === "reports") {{
