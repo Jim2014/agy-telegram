@@ -391,11 +391,14 @@ async def handle_cmd_status(bot: Any, chat_id: int) -> None:
     session_age = max(0, int(time.time() - session_start))
     sess_age_str = format_duration(session_age)
 
+    agy_ver = await bot.core.get_agy_version() if hasattr(bot, "core") else ""
+    agy_ver_line = f"• <b>agy CLI:</b> <code>{escape_html(agy_ver)}</code>\n" if agy_ver else ""
     status_text = (
-        "📊 <b>Session & System Status:</b>\n\n"
+        "📊 <b>Session &amp; System Status:</b>\n\n"
         f"• <b>Status:</b> {busy_status}\n"
         f"• <b>Gateway Uptime:</b> <code>{uptime_str}</code> (started <code>{started_str}</code>)\n"
-        f"• <b>Active Project:</b> <code>{escape_html(active_proj)}</code>\n"
+        + agy_ver_line
+        + f"• <b>Active Project:</b> <code>{escape_html(active_proj)}</code>\n"
         f"• <b>Working Directory:</b> <code>{escape_html(active_path)}</code>\n"
         f"• <b>Model:</b> <code>{escape_html(model_str)}</code>\n"
         f"• <b>Effort:</b> <code>{escape_html(effort_str)}</code>\n"

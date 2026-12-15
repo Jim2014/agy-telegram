@@ -2093,7 +2093,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       if (usageEl) {{
         const turns = Number(usage.turns || 0);
         const tokens = Number(usage.tokens || 0);
-        usageEl.textContent = `${{turns}} turns · ${{fmtCompactNum(tokens)}} tok`;
+        const agyVer = res.agy_version ? ` · agy v${{res.agy_version}}` : "";
+        usageEl.textContent = `${{turns}} turns · ${{fmtCompactNum(tokens)}} tok${{agyVer}}`;
       }}
 
       const projects = res.projects || [];

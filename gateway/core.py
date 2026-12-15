@@ -129,7 +129,29 @@ class GatewayCore:
         )
         self._on_quota_restored: Optional[Callable[[Dict[str, Any]], Any]] = None
         self._quota_monitor_task: Optional[asyncio.Task] = None
+        self._agy_version_cache: Optional[str] = None
         self.event_bus.add_listener(self._on_live_turn_event)
+
+    async def get_agy_version(self, force_refresh: bool = False) -> str:
+        """Return cached `agy --version` string (e.g. '1.5.30') or '' if unavailable."""
+        if self._agy_version_cache is not None and not force_refresh:
+            return self._agy_version_cache
+        agy_bin = self.config.get_resolved_agy_bin()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                agy_bin,
+                "--version",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=3.0)
+            ver = stdout_b.decode("utf-8", errors="replace").strip().splitlines()[0].strip() if stdout_b else ""
+            if ver:
+                self._agy_version_cache = ver
+                return ver
+        except Exception as e:
+            logger.debug("Failed to resolve agy --version: %s", e)
+        return self._agy_version_cache or ""
 
     def set_on_quota_restored(self, callback: Optional[Callable[[Dict[str, Any]], Any]]) -> None:
         """Register async callback invoked when subscription quota recovers and auto-switches back."""

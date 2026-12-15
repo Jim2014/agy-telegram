@@ -519,9 +519,11 @@ class WebUIServer:
         cp = getattr(self.bot, "control_plane", None)
         tts_voice_zh = (cp.get_setting("tts_voice_zh", "") if cp else "") or DEFAULT_VOICE_ZH
         tts_voice_en = (cp.get_setting("tts_voice_en", "") if cp else "") or DEFAULT_VOICE_EN
+        agy_version = await self.bot.core.get_agy_version() if hasattr(self.bot, "core") else ""
         return web.json_response({
             "ok": True,
             "boot_id": self.boot_id,
+            "agy_version": agy_version,
             "chat_id": chat_id,
             "active_project": session.active_project if session else None,
             "model": (session.model if session else None) or getattr(self.bot.config, "default_model", ""),
