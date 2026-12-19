@@ -91,10 +91,11 @@ flowchart LR
     CORE --> BRIDGE["Warm AgyBridge Pool (stream-json + Compact Reminder)"]
     QF --> BRIDGE
     BRIDGE --> AGY["agy CLI (AGY Subscription or GEMINI_API_KEY)"]
-    CORE --> IPC["AGY_IPC Mesh (Cycle & Max-Hops Guards)"]
+    CORE --> IPC["Session-to-Session IPC (4-Layer Rate & Cycle Guards)"]
     BUS["agy-bus & ServiceRegistry (Unix Socket + Sub-App Ports)"] <--> CORE
     SCHED["TaskScheduler (Interval / Cron + HEARTBEAT_OK)"] --> WORKER["Isolated Ephemeral Workers"]
-    IPC --> WORKER
+    IPC --> BRIDGE
+    IPC -. "mode=ephemeral" .-> WORKER
     CORE --> OUT["Web UI / Standalone HTML & Bilingual Voice Notes"]
     CORE --> OBS["runtime/traces.jsonl & runtime/ipc.log"]
     WORKER --> OBS
@@ -150,7 +151,7 @@ sequenceDiagram
 - **Voice Interaction (Offline STT + Bilingual TTS)**: Transcribes Telegram voice messages offline via `faster-whisper` and generates spoken audio summaries (`[AGY_VOICE]`) with on-demand playback buttons or auto-send (`/voice`).
 - **One-Tap Setup & Hardened Access Control**: Interactive `./setup.sh` wizard with live token verification and automatic Chat ID detection, **deny-by-default** authorization with **DM pairing** (`gateway.pairing`), bot-token log redaction, crash watchdog (`watchdog.sh`), and macOS LaunchAgent autostart.
 - **Cross-Project Session-to-Session Mesh (`agy-bus ask/dispatch/wait` & `AGY_IPC`)**: Unified in `GatewayCore` across Telegram, Web UI, and `agy-bus` CLI. Dispatches requests directly into target projects' active sessions (or optional `mode="ephemeral"` workers) with Request-Reply semantics (no ping-pong replies), parallel async fan-out, cycle detection, `IPC_MAX_HOPS`, per-trace/pair/hourly rate limits, busy queueing, pinned Telegram progress cards, Web UI `📨 From <project> (IPC)` badges, and structured logs (`runtime/ipc.log`, `runtime/traces.jsonl`).
-- **Automated Test Suite**: **276 tests** across 25 test modules covering unit logic, shared `GatewayCore` & `EventBus` multi-channel sync, Gemini API Key fallback & auto-switch-back, server-side `live_turn` state tracking & deferred restarts, SQLite Control Plane, Unix socket bus & `agy-bus` CLI, HTML Control Board & zero-token digest, Parallel Web UI & Playwright mobile E2E checks, scheduler cron/heartbeats, Telegram API resilience, persistent same-LAN media streaming, protocol extraction, onboarding setup, DM pairing, and live `agy` CLI smoke testing (see [ROADMAP.md](ROADMAP.md)).
+- **Automated Test Suite**: **284 tests** across 25 test modules covering unit logic, shared `GatewayCore` & `EventBus` multi-channel sync, Gemini API Key fallback & auto-switch-back, server-side `live_turn` state tracking & deferred restarts, SQLite Control Plane, Unix socket bus & `agy-bus` CLI, HTML Control Board & zero-token digest, Parallel Web UI & Playwright mobile E2E checks, scheduler cron/heartbeats, Telegram API resilience, protocol extraction, onboarding setup, DM pairing, and live `agy` CLI smoke testing (see [ROADMAP.md](ROADMAP.md)).
 
 ---
 
@@ -342,7 +343,6 @@ AGY_TIMEOUT_SECONDS=300
 # Default HTML attachment mode (auto | explicit | off)
 HTML_MODE=auto
 
-# Optional same-LAN read-only HTTP Range media server for HTML <video>/<img>/<audio> playback
 # Optional external static file URL prefix (Telegram exports standalone HTML files by default)
 
 # Optional Parallel Mobile Web UI (enable for LAN/Tailscale browser cockpit)
@@ -544,13 +544,13 @@ Each Python module is single-purpose and supports standalone CLI verification:
 - `gateway/message_formatter.py` (`python -m gateway.message_formatter`): Markdown-to-Telegram-HTML conversion, protocol block extractors (`[AGY_FILE]`, `[AGY_ACTIONS]`, `[AGY_VOICE]`), spoken summary distillation, and standalone HTML report generation.
 - `gateway/agy_bridge.py` (`python -m gateway.agy_bridge "<prompt>"`): Asynchronous `agy` subprocess manager, `stream-json` bidirectional streaming, keep-alive process pooling, follow-up prompt deduplication, `--settings` injection, and steering injection.
 - `gateway/quota_fallback.py` (`python -m gateway.quota_fallback`): Persistent (`0600`) Gemini API Key fallback manager (`runtime/gemini_fallback.json`), O(1) execution override routing (`agy --settings '{"modelProvider":"gemini"}'`), 5-hour/weekly quota exhaustion & reset monitoring, `Force API Key` testing toggle, and per-model token/estimated-USD spend tracking.
-- `gateway/ipc_router.py` (`python -m gateway.ipc_router`): Cross-project `[AGY_IPC]` message parsing, cycle/max-hop guardrails, multi-hop forwarding, and auto-rotated `runtime/ipc.log` + `runtime/traces.jsonl` span logging.
+- `gateway/ipc_router.py` (`python -m gateway.ipc_router`): Cross-project `[AGY_IPC]` message parsing (with optional `mode="session|ephemeral"`), `IPCRateLimiter` (per-trace, unordered pair sliding window, and global hourly caps), Request-Reply envelopes, cycle/max-hop guardrails, and auto-rotated `runtime/ipc.log` + `runtime/traces.jsonl` span logging.
 - `gateway/scheduler.py` (`python -m gateway.scheduler --self-test`): Proactive interval/5-field cron & `HEARTBEAT_OK` task scheduler with overlap guards and `0600` persistence (`runtime/schedules.json`).
 - `gateway/control_plane.py` (`python -m gateway.control_plane --help`): SQLite Control Plane (`runtime/control_plane.db`, `0600`) tracking project lifecycle (`active`/`paused`/`stopped`), `isolated`/`mesh` modes, live heartbeats, scheduled runs, event logs, canonical shared `messages`, and `.agents/rules/agy-bus.md` rule installation.
 - `gateway/event_bus.py` (`python -m gateway.event_bus`): In-process async pub/sub `EventBus` broadcasting lossless real-time turn, notification, project, and schedule events with bounded subscriber backpressure.
 - `gateway/core.py`: Shared `GatewayCore` business layer consolidating `TurnRunner`, detached background turn execution (`start_background_turn`), locking, bridge lifecycle, steering/stopping, protocol extraction, canonical message storage, and project/schedule controls across Telegram and Web UI.
 - `gateway/bus_server.py`: Async `0600` Unix domain socket RPC server (`runtime/bus.sock`) enforcing project isolation, rate limits, and self-scheduling guardrails.
-- `gateway/bus_cli.py` & `./agy-bus`: Pure-stdlib CLI (`ping`, `host`, `service`, `whoami`, `status`, `heartbeat`, `notify`, `schedule`) symlinked to `~/.local/bin/agy-bus`; `host` queries the gateway's active `lan`/`tailscale` mode and reachable IP, `service` registers a project's local web port/path/description, while `GatewayCore` also injects `AGY_HOST_MODE` and `AGY_PUBLIC_HOST` into `agy` turn subprocesses.
+- `gateway/bus_cli.py` & `./agy-bus`: Pure-stdlib CLI (`ping`, `host`, `service`, `whoami`, `status`, `heartbeat`, `notify`, `schedule`, `ask`, `dispatch`, `wait`, `jobs`) symlinked to `~/.local/bin/agy-bus`; `ask` sends synchronous request-reply into another project's active session, `dispatch` + `wait` run parallel async fan-out jobs, `jobs` inspects status and rate-limit counters, `host` queries the gateway's active `lan`/`tailscale` mode and reachable IP, and `service` registers a project's local web port/path/description.
 - `gateway/service_registry.py`: Standalone project web service port discovery (`.agy-service.json`, `restart.sh`, `.env`), live TCP port probing, and LAN/Tailscale URL builder powering the Web UI header app icon and `/web` multi-app directory.
 - `gateway/board_renderer.py`: Mobile-first standalone HTML Control Board generator (with 1-tap copy commands) and zero-token System Digest formatter.
 - `gateway/web_ui.py` & `gateway/web_ui_template.py`: Opt-in (`WEB_UI_ENABLED=true`) parallel `aiohttp` + SSE mobile Web Cockpit sharing `ControlPlaneDB`, `TaskScheduler`, `SessionManager`, `AgyBridge`, and `runtime/artifacts/` with Telegram — featuring detached server-side turn execution, `EventSource` auto-reconnect, `visibilitychange` foreground sync, persistent `0600` token / `HttpOnly` cookie auth, and LAN/Tailscale access.
