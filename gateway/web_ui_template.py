@@ -1166,7 +1166,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       <div class="section-head">
         <h2>Managed Projects</h2>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button type="button" class="btn compact primary" id="btn-new-proj-toggle">➕ New</button>
+          <button type="button" class="btn compact primary" id="btn-board-new-bot">🤖 New Bot</button>
+          <button type="button" class="btn compact" id="btn-board-new-project">📁 New Project</button>
           <button type="button" class="btn compact" id="btn-board-sync-rules">🧩 Sync Rules</button>
           <button type="button" class="btn compact" id="btn-board-refresh">🔄 Refresh</button>
         </div>
@@ -1962,19 +1963,18 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     const PAGE_TITLES = {{
       board: "🎛️ Board",
-      "new-project": "➕ New Project",
+      "new-project": "📁 New Project",
+      "new-bot": "🤖 New Bot",
       files: "📁 Files",
       schedules: "⏰ Tasks",
       reports: "📄 Reports",
       skills: "🧩 Skills",
       settings: "⚙️ Settings",
       usage: "📊 Usage & Quota",
-      "new-project": "📁 New Project",
-      "new-bot": "🤖 New Bot",
     }};
 
     function selectTab(tab, projOverride = "") {{
-      const valid = ["board", "new-project", "chat", "files", "schedules", "reports", "skills", "settings", "usage"];
+      const valid = ["board", "new-project", "new-bot", "chat", "files", "schedules", "reports", "skills", "settings", "usage"];
       if (!valid.includes(tab)) tab = "chat";
       state.activeTab = tab;
       document.body.classList.toggle("tab-chat", tab === "chat");
@@ -2019,6 +2019,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         loadUsage();
       }} else if (tab === "new-project") {{
         loadProjectRoots(true);
+      }} else if (tab === "new-bot") {{
+        loadBotsRootSettings();
       }}
     }}
 
@@ -3892,11 +3894,15 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       if (triggerLoad) loadDirBrowser();
     }}
 
-    document.getElementById("btn-new-proj-toggle").addEventListener("click", () => {{
+    document.getElementById("btn-board-new-bot")?.addEventListener("click", () => {{
+      setHashRoute("new-bot");
+      setTimeout(() => document.getElementById("new-bot-name")?.focus(), 80);
+    }});
+    document.getElementById("btn-board-new-project")?.addEventListener("click", () => {{
       setHashRoute("new-project");
     }});
     document.getElementById("btn-menu-new-project")?.addEventListener("click", () => {{
-      closeMenu();
+      setMenuOpen(false);
       setHashRoute("new-project");
     }});
     let cachedBotsRoot = "";
@@ -3943,9 +3949,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }});
 
     document.getElementById("btn-menu-new-bot")?.addEventListener("click", () => {{
-      closeMenu();
+      setMenuOpen(false);
       setHashRoute("new-bot");
-      loadBotsRootSettings();
       setTimeout(() => document.getElementById("new-bot-name")?.focus(), 80);
     }});
     document.getElementById("btn-new-bot-cancel")?.addEventListener("click", () => {{
@@ -3988,7 +3993,10 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         await apiFetch(`/api/projects/${{encodeURIComponent(safeFolder)}}/open`, {{ method: "POST", body: "{{}}" }});
         state.activeProject = safeFolder;
         await refreshState();
-        switchTab("chat", safeFolder);
+        const projSel = document.getElementById("chat-project-select");
+        if (projSel) projSel.value = safeFolder;
+        setHashRoute("chat", safeFolder);
+        selectTab("chat", safeFolder);
         const kickoff = initGoal
           ? `You are the new autonomous bot "${{safeFolder}}". Read your bot rules in .agents/rules/agy-bus.md. Initial focus/goal from the user: "${{initGoal}}". Draft .bot/memory.md, .bot/goals.md, and .bot/heartbeat.md, introduce yourself concisely, confirm the plan, and ask if the user wants to enable a self-waking heartbeat schedule (e.g. every 30m or daily).`
           : `You are the new autonomous bot "${{safeFolder}}". Read your bot rules in .agents/rules/agy-bus.md and begin First-Run Onboarding: introduce yourself briefly, and ask the user for (1) your role & focus, (2) initial goals & milestones, (3) desired wake-up cadence, and (4) any action boundaries so you can initialize .bot/memory.md, .bot/goals.md, and .bot/heartbeat.md.`;
