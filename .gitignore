@@ -30,3 +30,6 @@ htmlcov/
 
 # Local task tracking
 tasks/
+
+# Runtime-generated local bus rule (contains machine-specific CLI path)
+.agents/rules/agy-bus.md
