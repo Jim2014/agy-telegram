@@ -243,5 +243,19 @@ async def test_web_ui_project_type_and_sync_rules_endpoints(tmp_path: Path) -> N
                 assert d3["ok"] is True
                 names = {item["name"] for item in d3["updated"]}
                 assert {"admin_bot", "app_proj"}.issubset(names)
+
+            # Bots root directory get/set API
+            custom_bots_root = tmp_path / "my-bots"
+            async with session.post(
+                f"http://127.0.0.1:{port}/api/settings/bots-root",
+                json={"bots_root": str(custom_bots_root)},
+            ) as r:
+                assert r.status == 200
+                br = await r.json()
+                assert br["ok"] is True and br["bots_root"] == str(custom_bots_root.resolve())
+            async with session.get(f"http://127.0.0.1:{port}/api/settings/bots-root") as r:
+                assert r.status == 200
+                br2 = await r.json()
+                assert br2["bots_root"] == str(custom_bots_root.resolve())
     finally:
         await bot.stop()

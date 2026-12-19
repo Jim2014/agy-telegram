@@ -344,6 +344,9 @@ AGY_COMPACT_IDLE_SECONDS=1800
 DB_MESSAGES_MAX_PER_PROJECT=500
 RUNTIME_CACHE_MAX_MB=100
 
+# Optional dedicated root directory for autonomous bots (default: ~/agy-bots)
+# BOTS_ROOT_DIR=~/agy-bots
+
 # Subprocess timeout in seconds (default: 300)
 AGY_TIMEOUT_SECONDS=300
 

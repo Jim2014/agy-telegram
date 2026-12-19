@@ -324,6 +324,8 @@ class WebUIServer:
         app.router.add_post("/api/restart", self._handle_restart)
         app.router.add_get("/api/settings/project-roots", self._handle_get_project_roots)
         app.router.add_post("/api/settings/project-roots", self._handle_set_project_roots)
+        app.router.add_get("/api/settings/bots-root", self._handle_get_bots_root)
+        app.router.add_post("/api/settings/bots-root", self._handle_set_bots_root)
         app.router.add_get("/api/settings/gemini-fallback", self._handle_get_gemini_fallback)
         app.router.add_post("/api/settings/gemini-fallback", self._handle_set_gemini_fallback)
         app.router.add_get("/api/settings/maintenance", self._handle_get_maintenance)
@@ -1320,6 +1322,40 @@ class WebUIServer:
             return
         cp.set_setting("project_roots", json.dumps(roots))
         cp.set_setting("default_project_root", default_root)
+
+    def _get_bots_root_dir(self) -> str:
+        """Resolve the managed root directory for autonomous bots."""
+        cp = getattr(self.bot, "control_plane", None)
+        stored = (cp.get_setting("bots_root_dir", "") if cp is not None else "").strip()
+        if stored:
+            return str(Path(stored).expanduser().resolve())
+        cfg_val = str(getattr(self.bot.config, "bots_root_dir", "") or "").strip()
+        if cfg_val:
+            return str(Path(cfg_val).expanduser().resolve())
+        return str((Path.home() / "agy-bots").resolve())
+
+    async def _handle_get_bots_root(self, request: web.Request) -> web.Response:
+        """Return the configured root directory where new bots are created."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        return web.json_response({"ok": True, "bots_root": self._get_bots_root_dir()})
+
+    async def _handle_set_bots_root(self, request: web.Request) -> web.Response:
+        """Persist a custom root directory for autonomous bots."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+        raw_path = str((body or {}).get("bots_root") or "").strip()
+        if not raw_path:
+            return web.json_response({"ok": False, "error": "bots_root cannot be empty"}, status=400)
+        resolved = str(Path(raw_path).expanduser().resolve())
+        self.bot.control_plane.set_setting("bots_root_dir", resolved)
+        return web.json_response({"ok": True, "bots_root": resolved})
 
     async def _handle_get_project_roots(self, request: web.Request) -> web.Response:
         """Return saved workspace root presets and the active default root."""

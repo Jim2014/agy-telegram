@@ -1194,6 +1194,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             <label for="new-bot-goal">Initial Focus / Goal (optional)</label>
             <textarea id="new-bot-goal" rows="2" placeholder="Leave blank to let the bot ask you on first turn..."></textarea>
           </div>
+          <div class="settings-hint" id="new-bot-path-preview" style="margin:0 0 4px;">Path: loading...</div>
           <div style="display:flex;gap:8px;margin-top:6px;">
             <button type="button" class="btn" id="btn-new-bot-cancel" style="flex:0 0 auto;">Cancel</button>
             <button type="button" class="btn primary" id="btn-new-bot-create" style="flex:1 1 auto;">🤖 Create &amp; Start Bot</button>
@@ -1433,6 +1434,17 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         </div>
         <div id="gemini-fb-actions" style="margin-top:10px;display:none;">
           <button type="button" class="btn compact" id="btn-gemini-fb-check">🔄 Check Quota &amp; Switch Back</button>
+        </div>
+      </div>
+      <div class="section-head"><h2>🤖 Bots Directory</h2></div>
+      <div class="card">
+        <div class="settings-field" style="margin-bottom:0;">
+          <label for="bots-root-input">Default Bots Root Directory</label>
+          <div style="display:flex;gap:8px;">
+            <input id="bots-root-input" placeholder="~/agy-bots" autocomplete="off" />
+            <button type="button" class="btn compact" id="btn-bots-root-save">Save</button>
+          </div>
+          <div class="settings-hint">New bots are always created as subfolders under this directory. Projects can live anywhere.</div>
         </div>
       </div>
       <div class="section-head"><h2>🗄️ Storage &amp; Maintenance</h2></div>
@@ -1995,6 +2007,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }} else if (tab === "settings") {{
         loadModelsList(false);
         loadGeminiFallbackSettings();
+        loadBotsRootSettings();
         loadMaintenanceSettings();
       }} else if (tab === "usage") {{
         loadUsage();
@@ -3767,9 +3780,53 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       closeMenu();
       setHashRoute("new-project");
     }});
+    let cachedBotsRoot = "";
+    window.loadBotsRootSettings = async function() {{
+      try {{
+        const res = await apiFetch("/api/settings/bots-root");
+        cachedBotsRoot = res.bots_root || "";
+        const inp = document.getElementById("bots-root-input");
+        if (inp) inp.value = cachedBotsRoot;
+        updateNewBotPathPreview();
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }}
+    }};
+
+    function updateNewBotPathPreview() {{
+      const el = document.getElementById("new-bot-path-preview");
+      if (!el) return;
+      const raw = (document.getElementById("new-bot-name")?.value || "").trim();
+      const safe = raw.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "<bot-name>";
+      const root = (cachedBotsRoot || "~/agy-bots").replace(/\/+$/, "");
+      el.textContent = `Workspace: ${{root}}/${{safe}}`;
+    }}
+
+    document.getElementById("new-bot-name")?.addEventListener("input", updateNewBotPathPreview);
+    document.getElementById("btn-bots-root-save")?.addEventListener("click", async () => {{
+      const val = (document.getElementById("bots-root-input")?.value || "").trim();
+      if (!val) {{
+        toast("Bots root directory cannot be empty");
+        return;
+      }}
+      try {{
+        const res = await apiFetch("/api/settings/bots-root", {{
+          method: "POST",
+          body: JSON.stringify({{ bots_root: val }}),
+        }});
+        cachedBotsRoot = res.bots_root || val;
+        document.getElementById("bots-root-input").value = cachedBotsRoot;
+        updateNewBotPathPreview();
+        toast("Bots directory saved");
+      }} catch (err) {{
+        toast(err.message || "Failed to save bots directory");
+      }}
+    }});
+
     document.getElementById("btn-menu-new-bot")?.addEventListener("click", () => {{
       closeMenu();
       setHashRoute("new-bot");
+      loadBotsRootSettings();
       setTimeout(() => document.getElementById("new-bot-name")?.focus(), 80);
     }});
     document.getElementById("btn-new-bot-cancel")?.addEventListener("click", () => {{
@@ -3784,13 +3841,16 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         return;
       }}
       const safeFolder = rawName.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "bot";
-      let baseRoot = "";
-      try {{
-        const rootsRes = await apiFetch("/api/settings/project-roots");
-        const roots = rootsRes.roots || [];
-        if (roots.length) baseRoot = String(roots[0]).replace(/\/+$/, "");
-      }} catch (_e) {{}}
-      const botPath = baseRoot ? `${{baseRoot}}/${{safeFolder}}` : `~/${{safeFolder}}`;
+      let baseRoot = cachedBotsRoot;
+      if (!baseRoot) {{
+        try {{
+          const brRes = await apiFetch("/api/settings/bots-root");
+          baseRoot = String(brRes.bots_root || "").replace(/\/+$/, "");
+          cachedBotsRoot = baseRoot;
+        }} catch (_e) {{}}
+      }}
+      baseRoot = (baseRoot || "~/agy-bots").replace(/\/+$/, "");
+      const botPath = `${{baseRoot}}/${{safeFolder}}`;
       try {{
         await apiFetch("/api/projects", {{
           method: "POST",

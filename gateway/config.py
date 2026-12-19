@@ -179,6 +179,7 @@ class Config:
     agy_compact_idle_seconds: int = 1800
     db_messages_max_per_project: int = 500
     runtime_cache_max_mb: int = 100
+    bots_root_dir: str = ""
 
     @classmethod
     def load(cls, env_path: str | Path | None = None) -> Config:
@@ -381,6 +382,7 @@ class Config:
             runtime_cache_max_mb = max(0, int(os.getenv("RUNTIME_CACHE_MAX_MB", "100")))
         except ValueError:
             runtime_cache_max_mb = 100
+        bots_root_dir = os.getenv("BOTS_ROOT_DIR", "").strip()
 
         return cls(
             bot_token=bot_token,
@@ -441,6 +443,7 @@ class Config:
             agy_compact_idle_seconds=agy_compact_idle_seconds,
             db_messages_max_per_project=db_messages_max_per_project,
             runtime_cache_max_mb=runtime_cache_max_mb,
+            bots_root_dir=bots_root_dir,
         )
 
     def is_token_valid(self) -> bool:
