@@ -2433,6 +2433,72 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     let activeTurnTimer = null;
     let activeTurnData = null;
+    const activeLiveTurnRotators = new Map();
+    const recentSteerKeys = new Map();
+
+    function _appendSteerBubble(box, inst, source) {{
+      if (!box) return;
+      const b = document.createElement("div");
+      b.className = "msg user";
+      const srcLabel = source ? esc(source) : "web";
+      b.innerHTML = `<div class="msg-head"><span>🎯 Steered (${{srcLabel}})</span><span>Just now</span></div><div class="msg-body">${{renderMarkdown(inst)}}</div>`;
+      box.appendChild(b);
+    }}
+
+    function handleSteerRotation(proj, inst, source) {{
+      const p = proj || state.activeProject || "";
+      const text = (inst || "").trim();
+      if (!p || !text) return;
+      const key = p + "\\n" + text;
+      const now = Date.now();
+      const prevAt = recentSteerKeys.get(key) || 0;
+      if (now - prevAt < 3000) return;
+      recentSteerKeys.set(key, now);
+      if (recentSteerKeys.size > 40) {{
+        for (const [k, t] of recentSteerKeys.entries()) {{
+          if (now - t > 10000) recentSteerKeys.delete(k);
+        }}
+      }}
+      const rotator = activeLiveTurnRotators.get(p);
+      if (rotator) {{
+        rotator(text, source || "web");
+        return;
+      }}
+      if (state.activeTab === "chat" && (!state.activeProject || p === state.activeProject)) {{
+        const box = document.getElementById("chat-messages");
+        if (!box) return;
+        const oldBubble = document.getElementById("active-turn-bubble");
+        if (oldBubble) {{
+          oldBubble.removeAttribute("id");
+          const oldHead = oldBubble.querySelector(".msg-head span:first-child");
+          if (oldHead) oldHead.textContent = "🤖 agy (steered)";
+          const oldStat = oldBubble.querySelector(".live-stat");
+          if (oldStat) oldStat.textContent = "↪️ Steered — continues below";
+          const oldBody = oldBubble.querySelector(".msg-body");
+          if (oldBody && (!activeTurnData || !activeTurnData.text)) {{
+            oldBody.innerHTML = '<span class="muted">Steered before output started — see new reply below.</span>';
+          }}
+        }}
+        _appendSteerBubble(box, text, source || "web");
+        if (activeTurnData && (!activeTurnData.project || activeTurnData.project === p)) {{
+          const nextTurn = {{
+            turn_id: activeTurnData.turn_id || "",
+            project: p,
+            source: activeTurnData.source || source || "web",
+            phase: "🎯 Applying steer...",
+            started_at: Date.now() / 1000,
+            toolMap: {{}},
+            toolSeq: 0,
+            tool_count: 0,
+            tools: [],
+            text: "",
+          }};
+          activeTurnData = null;
+          renderOrUpdateActiveTurn(nextTurn);
+        }}
+        autoScrollChat(box, true);
+      }}
+    }}
 
     function clearActiveTurnUi() {{
       if (activeTurnTimer) {{
@@ -2694,7 +2760,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       box.appendChild(userBubble);
 
       // 2. Live streaming assistant bubble directly inside #chat-messages
-      const liveBubble = document.createElement("div");
+      let liveBubble = document.createElement("div");
       liveBubble.className = "msg assistant";
       liveBubble.innerHTML = `
         <div class="msg-head">
@@ -2710,13 +2776,13 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       box.appendChild(liveBubble);
       autoScrollChat(box, true);
 
-      const sStat = liveBubble.querySelector(".live-stat");
-      const sToolPanel = liveBubble.querySelector(".tool-panel");
-      const sToolHead = liveBubble.querySelector(".tool-panel-head");
-      const sTools = liveBubble.querySelector(".tool-log");
-      const sText = liveBubble.querySelector(".msg-body");
+      let sStat = liveBubble.querySelector(".live-stat");
+      let sToolPanel = liveBubble.querySelector(".tool-panel");
+      let sToolHead = liveBubble.querySelector(".tool-panel-head");
+      let sTools = liveBubble.querySelector(".tool-log");
+      let sText = liveBubble.querySelector(".msg-body");
 
-      const startedAt = Date.now();
+      let startedAt = Date.now();
       let phaseLabel = "⏳ Contacting agy...";
       let isFinished = false;
       const timerId = setInterval(() => {{
@@ -2731,6 +2797,47 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       let accText = "";
       let streamStarted = false;
       let receivedFinal = false;
+
+      activeLiveTurnRotators.set(proj, (steerInst, steerSrc) => {{
+        if (isFinished) return;
+        const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+        const oldHead = liveBubble.querySelector(".msg-head span:first-child");
+        if (oldHead) oldHead.textContent = "🤖 agy (steered)";
+        sStat.textContent = `↪️ Steered (${{elapsed}}s) — continues below`;
+        if (!accText) {{
+          sText.innerHTML = '<span class="muted">Steered before output started — see new reply below.</span>';
+        }}
+        if (state.activeProject === proj) {{
+          _appendSteerBubble(box, steerInst, steerSrc || "web");
+        }}
+        const nextBubble = document.createElement("div");
+        nextBubble.className = "msg assistant";
+        nextBubble.innerHTML = `
+          <div class="msg-head">
+            <span>🤖 agy (streaming)</span>
+            <span class="live-stat">🎯 Applying steer... (0.0s)</span>
+          </div>
+          <div class="tool-panel" style="display:none;">
+            <div class="tool-panel-head">⚙️ Tools (0)</div>
+            <div class="tool-log"></div>
+          </div>
+          <div class="msg-body"><span class="muted">Continuing with steered instruction...</span></div>
+        `;
+        box.appendChild(nextBubble);
+        liveBubble = nextBubble;
+        sStat = liveBubble.querySelector(".live-stat");
+        sToolPanel = liveBubble.querySelector(".tool-panel");
+        sToolHead = liveBubble.querySelector(".tool-panel-head");
+        sTools = liveBubble.querySelector(".tool-log");
+        sText = liveBubble.querySelector(".msg-body");
+        toolNodes.clear();
+        accText = "";
+        startedAt = Date.now();
+        phaseLabel = "🎯 Applying steer...";
+        if (state.activeProject === proj) {{
+          autoScrollChat(box, true);
+        }}
+      }});
       try {{
         const resp = await fetch("/api/chat/send", {{
           method: "POST",
@@ -2830,6 +2937,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }} finally {{
         isFinished = true;
         clearInterval(timerId);
+        activeLiveTurnRotators.delete(proj);
         state.streamingProjects.delete(proj);
         syncChatComposerControls(state.activeProject);
         if (receivedFinal) {{
@@ -4018,14 +4126,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           input.value = "";
           input.style.height = "auto";
         }}
-        const box = document.getElementById("chat-messages");
-        if (box) {{
-          const b = document.createElement("div");
-          b.className = "msg user";
-          b.innerHTML = `<div class="msg-head"><span>🎯 Steered (web)</span><span>Just now</span></div><div class="msg-body">${{renderMarkdown(inst)}}</div>`;
-          box.appendChild(b);
-          autoScrollChat(box);
-        }}
+        handleSteerRotation(proj, inst, "web");
         toast("Steering injected");
       }} catch (err) {{
         toast(err.message || "Failed to steer running turn");
@@ -4154,6 +4255,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
                 }}
                 renderOrUpdateActiveTurn(cur);
               }}
+            }} else if (ev.type === "turn.steer") {{
+              const p = ev.payload || {{}};
+              handleSteerRotation(ev.project || state.activeProject, p.instruction || "", ev.source || "web");
             }} else if (
               ev.type === "turn.done" ||
               ev.type === "turn.error" ||
