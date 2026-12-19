@@ -58,7 +58,6 @@ from gateway.quota_fallback import is_quota_exhausted_error
 from gateway.event_bus import EventBus
 from gateway.pairing import PairingManager
 from gateway.scheduler import ScheduledTask, TaskScheduler, is_quiet_heartbeat_reply
-from gateway.lan_media import LanMediaServer, build_external_lan_url
 from gateway.ipc_router import (
     DEFAULT_MAX_HOPS,
     IPCCall,
@@ -145,12 +144,6 @@ class AgyTelegramBot:
         self._chat_locks: Dict[int, asyncio.Lock] = {}
         self._prompt_queues: Dict[int, List[Dict[str, Any]]] = {}
         self._chat_edit_backoff_until: Dict[int, float] = {}
-        self.lan_media = LanMediaServer(
-            bind_host=getattr(config, "lan_media_bind", "0.0.0.0"),
-            port=int(getattr(config, "lan_media_port", 8766)),
-            store_file=getattr(config, "lan_media_store_file", "runtime/lan_media_tokens.json"),
-            public_host=getattr(config, "lan_media_public_host", ""),
-        )
         cp_db_cfg = getattr(config, "control_plane_db", "runtime/control_plane.db")
         if cp_db_cfg == "runtime/control_plane.db" and self._runtime_dir != Path("runtime"):
             cp_db_cfg = str(self._runtime_dir / "control_plane.db")
@@ -367,18 +360,6 @@ class AgyTelegramBot:
             text=msg,
             reply_markup=build_schedule_receipt_keyboard(task.task_id),
         )
-
-    def _resolve_lan_media_url(self, target_path: Path) -> Optional[str]:
-        """Resolve an accessible same-LAN URL for a workspace media file (if enabled)."""
-        if self.lan_media.is_running:
-            url = self.lan_media.register_file(target_path)
-            if url:
-                return url
-        ext_base = getattr(self.config, "lan_file_base_url", "")
-        if ext_base:
-            ext_root = getattr(self.config, "lan_file_root_dir", "") or self.config.agy_working_dir
-            return build_external_lan_url(target_path, base_url=ext_base, root_dir=ext_root)
-        return None
 
     def _get_chat_lock(self, chat_id: int) -> asyncio.Lock:
         """Return per-chat asyncio lock serializing busy checks and prompt admission."""
@@ -718,13 +699,6 @@ class AgyTelegramBot:
 
         await self._notify_restart()
 
-        if getattr(self.config, "lan_media_enabled", False):
-            try:
-                bound_port = self.lan_media.start()
-                logger.info("Same-LAN media server listening on %s:%d", self.lan_media.bind_host, bound_port)
-            except OSError as e:
-                logger.warning("Failed to start same-LAN media server on port %s: %s", getattr(self.config, "lan_media_port", 8766), e)
-
         if getattr(self.config, "web_ui_enabled", False):
             try:
                 await self.web_ui.start()
@@ -787,7 +761,6 @@ class AgyTelegramBot:
             await self.web_ui.stop()
             await self.bus_server.stop()
             await self.scheduler.stop()
-            self.lan_media.stop()
 
     async def stop(self) -> None:
         """Gracefully stop the bot runner and interrupt active agy processes."""
@@ -796,7 +769,6 @@ class AgyTelegramBot:
         await self.web_ui.stop()
         await self.bus_server.stop()
         await self.scheduler.stop()
-        self.lan_media.stop()
         for bridge in list(self.active_bridges.values()):
             try:
                 await bridge.stop()
@@ -2305,7 +2277,6 @@ class AgyTelegramBot:
                             "project": active_proj,
                             "conversation_id": conv_id,
                         },
-                        lan_url_resolver=self._resolve_lan_media_url,
                     )
                     if html_data:
                         valid_exports.append((af, html_data))

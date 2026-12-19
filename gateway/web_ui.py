@@ -489,7 +489,7 @@ class WebUIServer:
                     if sport <= 0 and pname not in ("agy-telegram", "default"):
                         disc = discover_project_service(
                             str(proj.get("path") or ""),
-                            exclude_ports={gw_port, 8766},
+                            exclude_ports={gw_port},
                         )
                         if disc and disc.get("port"):
                             sport = int(disc["port"])

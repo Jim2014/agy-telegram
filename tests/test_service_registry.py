@@ -115,7 +115,6 @@ async def test_web_ui_service_api_and_telegram_web_lists_project_apps(
         bus_socket_path=str(tmp_path / "bus.sock"),
         log_file=str(tmp_path / "gateway.log"),
         error_log_file=str(tmp_path / "errors.log"),
-        lan_media_store_file=str(tmp_path / "lan_media.json"),
         web_ui_enabled=True,
         web_ui_bind="0.0.0.0",
         web_ui_port=0,

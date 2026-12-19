@@ -87,7 +87,6 @@ def _make_bot(tmp_path: Path, sync_mode: str = "summary") -> AgyTelegramBot:
         bus_socket_path=str(tmp_path / "bus.sock"),
         log_file=str(tmp_path / "gateway.log"),
         error_log_file=str(tmp_path / "errors.log"),
-        lan_media_store_file=str(tmp_path / "lan_media.json"),
         web_ui_enabled=True,
         web_ui_bind="127.0.0.1",
         web_ui_port=0,
@@ -203,7 +202,6 @@ async def test_core_web_turn_triggers_deferred_restart_flag(tmp_path: Path, monk
         bus_socket_path=str(tmp_path / "bus.sock"),
         log_file=str(tmp_path / "gateway.log"),
         error_log_file=str(tmp_path / "errors.log"),
-        lan_media_store_file=str(tmp_path / "lan_media.json"),
         web_ui_enabled=True,
         web_ui_bind="127.0.0.1",
         web_ui_port=0,
@@ -241,7 +239,6 @@ async def test_core_get_live_turn_tracks_in_flight_tools_and_clears(tmp_path: Pa
         bus_socket_path=str(tmp_path / "bus.sock"),
         log_file=str(tmp_path / "gateway.log"),
         error_log_file=str(tmp_path / "errors.log"),
-        lan_media_store_file=str(tmp_path / "lan_media.json"),
         web_ui_enabled=False,
     )
     bot = AgyTelegramBot(cfg)

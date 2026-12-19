@@ -148,7 +148,6 @@ async def test_web_ui_project_roots_fs_dirs_and_create_dir(tmp_path: Path) -> No
         bus_socket_path=str(tmp_path / "bus.sock"),
         log_file=str(tmp_path / "gateway.log"),
         error_log_file=str(tmp_path / "errors.log"),
-        lan_media_store_file=str(tmp_path / "lan_media.json"),
         web_ui_enabled=True,
         web_ui_bind="127.0.0.1",
         web_ui_port=0,

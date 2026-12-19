@@ -245,7 +245,6 @@ agy-telegram/
 │   ├── gateway.log       # Main gateway rotating logs (10 MB x 3, 0600)
 │   ├── gateway.pid       # Gateway process PID file
 │   ├── ipc.log           # Cross-project IPC audit log (auto-rotated)
-│   ├── lan_media_tokens.json # Persistent LAN media capability token store (0600)
 │   ├── schedules.json    # Persistent cron & heartbeat tasks (0600)
 │   ├── traces.jsonl      # Structured OpenTelemetry-style turn, IPC & scheduled spans
 │   ├── watchdog.log      # Watchdog logs
@@ -344,11 +343,7 @@ AGY_TIMEOUT_SECONDS=300
 HTML_MODE=auto
 
 # Optional same-LAN read-only HTTP Range media server for HTML <video>/<img>/<audio> playback
-LAN_MEDIA_ENABLED=false
-LAN_MEDIA_PORT=8766
-LAN_MEDIA_BIND=0.0.0.0
-# LAN_MEDIA_PUBLIC_HOST=tailscale  # Optional: explicit IP/MagicDNS host or 'tailscale'
-LAN_MEDIA_STORE_FILE=runtime/lan_media_tokens.json
+# Optional external static file URL prefix (Telegram exports standalone HTML files by default)
 
 # Optional Parallel Mobile Web UI (enable for LAN/Tailscale browser cockpit)
 WEB_UI_ENABLED=true
@@ -545,7 +540,7 @@ Each Python module is single-purpose and supports standalone CLI verification:
 - `gateway/commands.py` (`python -m gateway.commands`): Slash command handlers and inline callback query routing.
 - `gateway/dir_tree.py` (`python -m gateway.dir_tree`): Recursive workspace directory scanner and interactive HTML file tree generator.
 - `gateway/file_renderers.py` (`python -m gateway.file_renderers`): Multi-format standalone HTML renderers for `/file -h` and media/3D preview cards (`render_media_preview_html`).
-- `gateway/lan_media.py` (`python -m gateway.lan_media --self-test`): Opt-in (`LAN_MEDIA_ENABLED=true`) read-only, token-scoped same-LAN / Tailscale HTTP server with HTTP `206 Range` streaming, `?download=1` attachment downloads, `OPTIONS` CORS preflight, optional `LAN_MEDIA_PUBLIC_HOST` (`tailscale` auto-detection or explicit IP/MagicDNS host), and persistent `0600` token mapping (`runtime/lan_media_tokens.json`) for HTML `<video>` / `<img>` / `<audio>` playback and new-window browser playback.
+- `gateway/lan_media.py`: Network detection (`detect_lan_ip`, `detect_tailscale_ip`, `resolve_gateway_network_info`), MIME mapping (`guess_media_mime_type`), and optional standalone helpers. The legacy `:8766` HTTP media server is no longer started by the gateway; Telegram exports standalone HTML files directly and interactive media browsing uses the Web UI (`:8765`).
 - `gateway/message_formatter.py` (`python -m gateway.message_formatter`): Markdown-to-Telegram-HTML conversion, protocol block extractors (`[AGY_FILE]`, `[AGY_ACTIONS]`, `[AGY_VOICE]`), spoken summary distillation, and standalone HTML report generation.
 - `gateway/agy_bridge.py` (`python -m gateway.agy_bridge "<prompt>"`): Asynchronous `agy` subprocess manager, `stream-json` bidirectional streaming, keep-alive process pooling, follow-up prompt deduplication, `--settings` injection, and steering injection.
 - `gateway/quota_fallback.py` (`python -m gateway.quota_fallback`): Persistent (`0600`) Gemini API Key fallback manager (`runtime/gemini_fallback.json`), O(1) execution override routing (`agy --settings '{"modelProvider":"gemini"}'`), 5-hour/weekly quota exhaustion & reset monitoring, `Force API Key` testing toggle, and per-model token/estimated-USD spend tracking.

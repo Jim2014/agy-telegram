@@ -161,11 +161,6 @@ class Config:
     tts_voice_en: str = "en-US-JennyNeural"
     whisper_model_size: str = "base"
     html_mode: str = "auto"  # "auto" | "explicit" | "off"
-    lan_media_enabled: bool = False
-    lan_media_port: int = 8766
-    lan_media_bind: str = "0.0.0.0"
-    lan_media_public_host: str = ""
-    lan_media_store_file: str = "runtime/lan_media_tokens.json"
     lan_file_base_url: str = ""
     lan_file_root_dir: str = ""
     web_ui_enabled: bool = False
@@ -328,18 +323,6 @@ class Config:
         else:
             html_mode = "auto"
 
-        # Opt-in same-network LAN media preview server for HTML <video>/<img>/<audio> playback
-        lan_media_enabled = os.getenv("LAN_MEDIA_ENABLED", "false").strip().lower() in ("true", "1", "yes")
-        try:
-            lan_media_port = max(0, int(os.getenv("LAN_MEDIA_PORT", "8766")))
-        except ValueError:
-            lan_media_port = 8766
-        lan_media_bind = os.getenv("LAN_MEDIA_BIND", "0.0.0.0").strip() or "0.0.0.0"
-        lan_media_public_host = os.getenv("LAN_MEDIA_PUBLIC_HOST", "").strip()
-        lan_media_store_file = (
-            os.getenv("LAN_MEDIA_STORE_FILE", "runtime/lan_media_tokens.json").strip()
-            or "runtime/lan_media_tokens.json"
-        )
         lan_file_base_url = os.getenv("LAN_FILE_BASE_URL", "").strip().rstrip("/")
         lan_file_root_dir = os.getenv("LAN_FILE_ROOT_DIR", "").strip()
 
@@ -416,11 +399,6 @@ class Config:
             tts_voice_en=tts_voice_en,
             whisper_model_size=whisper_model_size,
             html_mode=html_mode,
-            lan_media_enabled=lan_media_enabled,
-            lan_media_port=lan_media_port,
-            lan_media_bind=lan_media_bind,
-            lan_media_public_host=lan_media_public_host,
-            lan_media_store_file=lan_media_store_file,
             lan_file_base_url=lan_file_base_url,
             lan_file_root_dir=lan_file_root_dir,
             web_ui_enabled=web_ui_enabled,

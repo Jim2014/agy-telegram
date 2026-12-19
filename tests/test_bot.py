@@ -22,7 +22,6 @@ def mock_bot(tmp_path):
         schedules_file=str(tmp_path / "bot_schedules.json"),
         log_file=str(tmp_path / "gateway.log"),
         error_log_file=str(tmp_path / "errors.log"),
-        lan_media_store_file=str(tmp_path / "lan_media_tokens.json"),
     )
     bot = AgyTelegramBot(cfg)
     bot.client.send_message = AsyncMock(return_value={"message_id": 999})
@@ -2485,50 +2484,43 @@ async def test_bot_agy_file_media_preview_and_dlfile_callback(mock_bot, tmp_path
     mp4_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
     mp4.write_bytes(mp4_bytes)
 
-    srv = mock_bot.lan_media
-    srv.bind_host = "127.0.0.1"
-    srv.port = 0
-    srv.start()
-    try:
-        async def mock_stream_mp4(self, prompt, **kwargs):
-            yield AgyEvent(type="init", conversation_id="conv-3d")
-            yield AgyEvent(
-                type="result",
-                response="Render complete.\n\n[AGY_FILE]\ntitle: 3D Turntable\n---\nrenders/turntable.mp4\n[END_AGY_FILE]",
-                duration_seconds=1.2,
-                usage={"total_tokens": 200},
-            )
+    async def mock_stream_mp4(self, prompt, **kwargs):
+        yield AgyEvent(type="init", conversation_id="conv-3d")
+        yield AgyEvent(
+            type="result",
+            response="Render complete.\n\n[AGY_FILE]\ntitle: 3D Turntable\n---\nrenders/turntable.mp4\n[END_AGY_FILE]",
+            duration_seconds=1.2,
+            usage={"total_tokens": 200},
+        )
 
-        monkeypatch.setattr(AgyBridge, "run_streaming", mock_stream_mp4)
-        mock_bot.client.send_document.reset_mock()
+    monkeypatch.setattr(AgyBridge, "run_streaming", mock_stream_mp4)
+    mock_bot.client.send_document.reset_mock()
 
-        await mock_bot.process_update({"message": {"chat": {"id": 100}, "text": "render turntable", "message_id": 950}})
+    await mock_bot.process_update({"message": {"chat": {"id": 100}, "text": "render turntable", "message_id": 950}})
 
-        mock_bot.client.send_document.assert_called_once()
-        doc_kwargs = mock_bot.client.send_document.call_args[1]
-        assert doc_kwargs["filename"] == "turntable_preview.html"
-        assert "<video controls playsinline" in doc_kwargs["document_content"]
-        assert "/file renders/turntable.mp4" in doc_kwargs["caption"]
-        kb = doc_kwargs["reply_markup"]
-        dl_btn = next(b for row in kb["inline_keyboard"] for b in row if b["callback_data"].startswith("dlfile:"))
-        assert "turntable.mp4" in dl_btn["text"]
+    mock_bot.client.send_document.assert_called_once()
+    doc_kwargs = mock_bot.client.send_document.call_args[1]
+    assert doc_kwargs["filename"] == "turntable_preview.html"
+    assert ":8766" not in doc_kwargs["document_content"]
+    assert "/file renders/turntable.mp4" in doc_kwargs["caption"]
+    kb = doc_kwargs["reply_markup"]
+    dl_btn = next(b for row in kb["inline_keyboard"] for b in row if b["callback_data"].startswith("dlfile:"))
+    assert "turntable.mp4" in dl_btn["text"]
 
-        # Tapping inline dlfile button sends original raw MP4 via handle_cmd_file
-        mock_bot.client.send_document.reset_mock()
-        await mock_bot.process_update({
-            "callback_query": {
-                "id": "cq_dl_mp4",
-                "from": {"id": 100},
-                "message": {"chat": {"id": 100}, "message_id": 1000},
-                "data": dl_btn["callback_data"],
-            }
-        })
-        mock_bot.client.send_document.assert_called_once()
-        raw_kwargs = mock_bot.client.send_document.call_args[1]
-        assert raw_kwargs["filename"] == "turntable.mp4"
-        assert Path(raw_kwargs["document_content"]).read_bytes() == mp4_bytes
-    finally:
-        srv.stop()
+    # Tapping inline dlfile button sends original raw MP4 via handle_cmd_file
+    mock_bot.client.send_document.reset_mock()
+    await mock_bot.process_update({
+        "callback_query": {
+            "id": "cq_dl_mp4",
+            "from": {"id": 100},
+            "message": {"chat": {"id": 100}, "message_id": 1000},
+            "data": dl_btn["callback_data"],
+        }
+    })
+    mock_bot.client.send_document.assert_called_once()
+    raw_kwargs = mock_bot.client.send_document.call_args[1]
+    assert raw_kwargs["filename"] == "turntable.mp4"
+    assert Path(raw_kwargs["document_content"]).read_bytes() == mp4_bytes
 
 
 @pytest.mark.asyncio

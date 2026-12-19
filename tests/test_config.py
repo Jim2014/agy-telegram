@@ -150,32 +150,17 @@ def test_permission_preset_config(tmp_path):
     assert cfg_bad.error_log_file == "runtime/custom_errors.log"
 
 
-def test_lan_media_config_defaults_and_overrides(tmp_path):
+def test_lan_file_config_defaults_and_overrides(tmp_path):
     default_cfg = Config()
-    assert default_cfg.lan_media_enabled is False
-    assert default_cfg.lan_media_port == 8766
-    assert default_cfg.lan_media_bind == "0.0.0.0"
-    assert default_cfg.lan_media_public_host == ""
-    assert default_cfg.lan_media_store_file == "runtime/lan_media_tokens.json"
     assert default_cfg.lan_file_base_url == ""
 
     env_file = tmp_path / ".lan.env"
     env_file.write_text(
         "BOT_TOKEN=123456789:ABCdefGHIjklMNOpqrsTUVwxyz\n"
-        "LAN_MEDIA_ENABLED=true\n"
-        "LAN_MEDIA_PORT=9876\n"
-        "LAN_MEDIA_BIND=127.0.0.1\n"
-        "LAN_MEDIA_PUBLIC_HOST=tailscale\n"
-        "LAN_MEDIA_STORE_FILE=runtime/custom_tokens.json\n"
         "LAN_FILE_BASE_URL=http://{lan_ip}:9423/\n"
         f"LAN_FILE_ROOT_DIR={tmp_path}\n"
     )
     cfg = Config.load(env_path=env_file)
-    assert cfg.lan_media_enabled is True
-    assert cfg.lan_media_port == 9876
-    assert cfg.lan_media_bind == "127.0.0.1"
-    assert cfg.lan_media_public_host == "tailscale"
-    assert cfg.lan_media_store_file == "runtime/custom_tokens.json"
     assert cfg.lan_file_base_url == "http://{lan_ip}:9423"
     assert cfg.lan_file_root_dir == str(tmp_path)
 

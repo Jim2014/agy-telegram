@@ -29,7 +29,6 @@ def board_bot(tmp_path: Path) -> AgyTelegramBot:
         bus_socket_path=str(tmp_path / "bus.sock"),
         log_file=str(tmp_path / "gateway.log"),
         error_log_file=str(tmp_path / "errors.log"),
-        lan_media_store_file=str(tmp_path / "lan_media.json"),
     )
     bot = AgyTelegramBot(cfg)
     bot.client.send_message = AsyncMock(return_value={"message_id": 101})
