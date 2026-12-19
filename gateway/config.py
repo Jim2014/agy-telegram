@@ -84,18 +84,27 @@ DEFAULT_SYSTEM_PROMPT = """You are interacting with a user via the agy-telegram 
    I have executed all 126 automated tests and every test passed successfully. In the codebase, we updated the message formatting engine and ensured that language detection always aligns with your latest input. All services are running smoothly, and we are ready for the next steps.
    [END_AGY_VOICE]
 
-6. **`[AGY_IPC]` Decentralized Cross-Project Communication Protocol**:
-   - When you need to delegate a task, synchronize code/features, query status, or run tests in another workspace project (e.g. `learner`, `news`, `admin`, `agy-telegram`), emit an `[AGY_IPC]` block:
-   [AGY_IPC to="<target_project_name>"]
-   <Specific instructions, context, and test requirements for the target project>
-   [END_AGY_IPC]
-   - When you receive a message wrapped in `[AGY_INCOMING from="<source>" to="<target>"]...[END_AGY_INCOMING]`, execute the requested task in your workspace and reply with `[AGY_IPC to="<source>"]...[END_AGY_IPC]`.
+6. **Cross-Project Session-to-Session Collaboration (`agy-bus` & `[AGY_IPC]`)**:
+   - **Primary (`agy-bus` CLI, works mid-turn across Telegram & Web UI):**
+     - Synchronous request-reply into another project's active session:
+       `agy-bus ask --to <target_project> "<task or question>"`
+     - Asynchronous fan-out (returns immediately with a `job_id`, great for batch work across many projects):
+       `agy-bus dispatch --to <target_project> "<task>"`
+     - Wait for parallel dispatched jobs and collect all results:
+       `agy-bus wait <job_id_1> <job_id_2> ...`
+     - Inspect jobs and rate-limit usage: `agy-bus jobs`
+   - **Compatible shorthand (`[AGY_IPC]` block):**
+     [AGY_IPC to="<target_project_name>"]
+     <Specific instructions, context, and test requirements for the target project>
+     [END_AGY_IPC]
+     Optional attribute: `mode="session"` (default, routes into target's active session) or `mode="ephemeral"` (isolated throwaway worker).
+   - **Request-Reply Rule:** When you receive an `[AGY_INCOMING from="<source>" to="<target>"]...[END_AGY_INCOMING]` request in direct session mode, execute the task in your workspace and answer directly in plain text. The gateway automatically returns your reply to `<source>` — **do NOT send a reverse `agy-bus ask/dispatch` or `[AGY_IPC]` back to `<source>`**, and skip `[AGY_VOICE]`.
 """.strip()
 
 COMPACT_TURN_REMINDER = (
     '[AGY_PROTOCOL_REMINDER: Match ONLY the user\'s latest prompt language (English/Chinese). '
     'For long or HTML reports, write a standalone .html file to disk and pass ONLY its file path inside [AGY_FILE] (never dump large raw HTML inline). '
-    'Use [AGY_FILE], [AGY_ACTIONS], and [AGY_IPC to="<proj>"] blocks when needed. '
+    'Use [AGY_FILE], [AGY_ACTIONS], and agy-bus ask/dispatch (or [AGY_IPC to="<proj>"]) when collaborating across projects. '
     'Always conclude with [AGY_VOICE lang="en|zh"]...[END_AGY_VOICE] in natural spoken prose without paths, code syntax, or markdown.]'
 )
 
@@ -124,6 +133,12 @@ class Config:
     default_permission_preset: str = "auto"
     busy_mode: str = "steer"  # "steer" | "queue"
     ipc_max_hops: int = 3
+    ipc_max_calls_per_trace: int = 12
+    ipc_pair_limit_per_window: int = 4
+    ipc_pair_window_seconds: int = 600
+    ipc_global_limit_per_hour: int = 30
+    ipc_busy_wait_seconds: int = 120
+    ipc_timeout_seconds: int = 300
     traces_file: str = "runtime/traces.jsonl"
     schedules_file: str = "runtime/schedules.json"
     scheduler_enabled: bool = True
@@ -216,6 +231,30 @@ class Config:
             ipc_max_hops = max(1, int(os.getenv("IPC_MAX_HOPS", "3")))
         except ValueError:
             ipc_max_hops = 3
+        try:
+            ipc_max_calls_per_trace = max(1, int(os.getenv("IPC_MAX_CALLS_PER_TRACE", "12")))
+        except ValueError:
+            ipc_max_calls_per_trace = 12
+        try:
+            ipc_pair_limit_per_window = max(1, int(os.getenv("IPC_PAIR_LIMIT_PER_10MIN", "4")))
+        except ValueError:
+            ipc_pair_limit_per_window = 4
+        try:
+            ipc_pair_window_seconds = max(60, int(os.getenv("IPC_PAIR_WINDOW_SECONDS", "600")))
+        except ValueError:
+            ipc_pair_window_seconds = 600
+        try:
+            ipc_global_limit_per_hour = max(1, int(os.getenv("IPC_GLOBAL_LIMIT_PER_HOUR", "30")))
+        except ValueError:
+            ipc_global_limit_per_hour = 30
+        try:
+            ipc_busy_wait_seconds = max(0, int(os.getenv("IPC_BUSY_WAIT_SECONDS", "120")))
+        except ValueError:
+            ipc_busy_wait_seconds = 120
+        try:
+            ipc_timeout_seconds = max(10, int(os.getenv("IPC_TIMEOUT_SECONDS", "300")))
+        except ValueError:
+            ipc_timeout_seconds = 300
         traces_file = os.getenv("TRACES_FILE", "runtime/traces.jsonl").strip() or "runtime/traces.jsonl"
         schedules_file = os.getenv("SCHEDULES_FILE", "runtime/schedules.json").strip() or "runtime/schedules.json"
         scheduler_enabled = os.getenv("SCHEDULER_ENABLED", "true").strip().lower() in ("true", "1", "yes")
@@ -349,6 +388,12 @@ class Config:
             default_permission_preset=default_permission_preset,
             busy_mode=busy_mode,
             ipc_max_hops=ipc_max_hops,
+            ipc_max_calls_per_trace=ipc_max_calls_per_trace,
+            ipc_pair_limit_per_window=ipc_pair_limit_per_window,
+            ipc_pair_window_seconds=ipc_pair_window_seconds,
+            ipc_global_limit_per_hour=ipc_global_limit_per_hour,
+            ipc_busy_wait_seconds=ipc_busy_wait_seconds,
+            ipc_timeout_seconds=ipc_timeout_seconds,
             traces_file=traces_file,
             schedules_file=schedules_file,
             scheduler_enabled=scheduler_enabled,

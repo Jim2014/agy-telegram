@@ -1917,6 +1917,51 @@ async def test_bot_ipc_preserves_target_conv_isolates_perms_and_forwards_multiho
 
 
 @pytest.mark.asyncio
+async def test_bot_ipc_session_mode_routes_through_core_and_updates_pinned_card(mock_bot, tmp_path, monkeypatch):
+    from gateway.ipc_router import IPCCall
+
+    admin_dir = tmp_path / "admin"
+    learner_dir = tmp_path / "learner"
+    admin_dir.mkdir()
+    learner_dir.mkdir()
+    mock_bot.session_manager.create_project(100, "admin", str(admin_dir))
+    mock_bot.session_manager.create_project(100, "learner", str(learner_dir))
+    mock_bot.session_manager.open_project(100, "learner")
+    mock_bot.session_manager.set_conversation_id(100, "conv-tg-learner", project_name="learner")
+    mock_bot.session_manager.open_project(100, "admin")
+
+    seen = []
+
+    async def fake_stream(self, prompt, conversation_id=None, **kwargs):
+        seen.append((conversation_id, prompt))
+        yield AgyEvent(type="init", conversation_id="conv-tg-learner")
+        yield AgyEvent(type="result", status="SUCCESS", response="Session reply OK")
+
+    monkeypatch.setattr(AgyBridge, "run_streaming", fake_stream)
+
+    ret_env, res_list = await mock_bot._handle_ipc_calls(
+        chat_id=100,
+        ipc_calls=[IPCCall(target_project="learner", content="Check tests", source_project="admin", hop_count=1)],
+        active_proj="admin",
+        bridge=AgyBridge(),
+        effective_model="gemini-4-neon",
+        effective_effort="high",
+        trace_id="tracesession0001",
+        parent_span_id="spanroot0001",
+        visited_projects=("admin",),
+        default_mode="session",
+    )
+
+    assert len(seen) == 1
+    assert seen[0][0] == "conv-tg-learner"
+    assert res_list[0].status == "SUCCESS"
+    assert res_list[0].response_content == "Session reply OK"
+    assert "Session reply OK" in ret_env
+    assert mock_bot.session_manager.get_session(100).active_project == "admin"
+    assert "Session reply OK" in mock_bot.client.edit_message_text.call_args[1]["text"]
+
+
+@pytest.mark.asyncio
 async def test_bot_chat_lock_serializes_concurrent_messages(mock_bot, monkeypatch):
     stream_calls = 0
     started = asyncio.Event()
@@ -2002,6 +2047,9 @@ async def test_bot_polling_backoff_on_409_conflict(mock_bot, monkeypatch):
         sleep_delays.append(delay)
 
     mock_bot.client.get_updates = mock_get_updates
+    mock_bot.core.start_quota_monitor = lambda: None
+    mock_bot.scheduler.start = lambda cb: None
+    mock_bot.bus_server.start = AsyncMock()
     monkeypatch.setattr(asyncio, "sleep", mock_sleep)
 
     await mock_bot.start()

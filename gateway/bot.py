@@ -188,6 +188,7 @@ class AgyTelegramBot:
             default_min_interval=int(getattr(config, "bus_min_schedule_interval", 300)),
             default_max_schedules=int(getattr(config, "bus_max_schedules_per_project", 5)),
             default_rate_limit=int(getattr(config, "bus_rate_limit_per_hour", 20)),
+            gateway_core=self.core,
         )
         web_tok_file = getattr(config, "web_ui_token_file", "runtime/web_ui_token.txt")
         if web_tok_file == "runtime/web_ui_token.txt" and self._runtime_dir != Path("runtime"):
@@ -1244,8 +1245,9 @@ class AgyTelegramBot:
         trace_id: Optional[str] = None,
         parent_span_id: Optional[str] = None,
         visited_projects: Optional[Tuple[str, ...]] = None,
+        default_mode: str = "ephemeral",
     ) -> Tuple[str, List[IPCResult]]:
-        """Execute background cross-project IPC calls with cycle/hop guardrails, traces, and pinned cards."""
+        """Execute cross-project IPC calls (active session or ephemeral worker) with guardrails, traces, and pinned cards."""
         session = self.session_manager.get_session(chat_id)
         results: List[IPCResult] = []
         return_envelopes: List[str] = []
@@ -1258,6 +1260,113 @@ class AgyTelegramBot:
             target = call.target_project
             child_span_id = generate_span_id()
             effective_hop = max(int(call.hop_count or 1), len(base_visited))
+            eff_mode = (getattr(call, "mode", "") or default_mode or "ephemeral").strip().lower()
+            if eff_mode == "session" and getattr(self, "core", None) is not None:
+                old_pin_id = session.pinned_ipc_message_ids.get(target)
+                if old_pin_id:
+                    try:
+                        await self.client.unpin_chat_message(chat_id=chat_id, message_id=old_pin_id)
+                    except Exception:
+                        pass
+                card_markup = build_ipc_accordion_keyboard(target)
+                card_text = format_pinned_accordion_card(
+                    target_project=target,
+                    source_project=active_proj,
+                    task_preview=call.content,
+                    tools_log=[],
+                    status_text="Routing into target active session...",
+                    trace_id=eff_trace_id,
+                )
+                pin_msg = await self._safe_send_message(
+                    chat_id=chat_id,
+                    text=card_text,
+                    reply_markup=card_markup,
+                )
+                pin_msg_id = pin_msg.get("message_id") if pin_msg else None
+                session.pinned_ipc_message_ids[target] = pin_msg_id
+                self.session_manager.save()
+                if pin_msg_id:
+                    try:
+                        await self.client.pin_chat_message(
+                            chat_id=chat_id,
+                            message_id=pin_msg_id,
+                            disable_notification=True,
+                        )
+                    except Exception:
+                        pass
+
+                last_card_edit_sess = time.time()
+
+                async def _on_session_tool(_sum: str, tools_snapshot: List[str], elapsed_s: float) -> None:
+                    nonlocal last_card_edit_sess
+                    now_ts = time.time()
+                    if pin_msg_id and (now_ts - last_card_edit_sess >= self.config.stream_throttle_seconds):
+                        prog_card = format_pinned_accordion_card(
+                            target_project=target,
+                            source_project=active_proj,
+                            task_preview=call.content,
+                            tools_log=tools_snapshot,
+                            status_text="Executing in target session...",
+                            duration_seconds=elapsed_s,
+                            trace_id=eff_trace_id,
+                        )
+                        await self._safe_edit_message_text(
+                            chat_id=chat_id,
+                            message_id=pin_msg_id,
+                            text=prog_card,
+                            reply_markup=card_markup,
+                        )
+                        last_card_edit_sess = now_ts
+
+                res = await self.core.dispatch_project_message(
+                    source_project=active_proj,
+                    target_project=target,
+                    message=call.content,
+                    chat_id=chat_id,
+                    mode="session",
+                    trace_id=eff_trace_id,
+                    parent_span_id=parent_span_id,
+                    visited_projects=base_visited,
+                    hop_count=effective_hop,
+                    on_tool=_on_session_tool,
+                )
+                is_err_s = res.status != "SUCCESS"
+                final_card = format_pinned_accordion_card(
+                    target_project=target,
+                    source_project=active_proj,
+                    task_preview=call.content,
+                    tools_log=res.tools_executed,
+                    status_text=res.error_message if is_err_s else "Completed",
+                    is_done=not is_err_s,
+                    is_error=is_err_s,
+                    duration_seconds=res.duration_seconds,
+                    final_reply=res.response_content,
+                    trace_id=eff_trace_id,
+                )
+                if pin_msg_id:
+                    await self._safe_edit_message_text(
+                        chat_id=chat_id,
+                        message_id=pin_msg_id,
+                        text=final_card,
+                        reply_markup=card_markup,
+                    )
+                results.append(res)
+                env_body = (
+                    res.response_content
+                    if not is_err_s
+                    else f"Error ({res.blocked_reason or 'FAILED'}): {res.error_message}"
+                )
+                return_envelopes.append(
+                    format_return_envelope(
+                        source=target,
+                        target=active_proj,
+                        body=env_body,
+                        status="ERROR" if is_err_s else "SUCCESS",
+                        trace_id=eff_trace_id,
+                    )
+                )
+                continue
+
             target_perm = session.get_permission_preset(
                 project_name=target,
                 default=getattr(self.config, "default_permission_preset", "auto"),
@@ -1813,6 +1922,18 @@ class AgyTelegramBot:
         turn_status = "SUCCESS"
         turn_error = ""
         turn_trace_logged = False
+        if getattr(self, "core", None) is not None:
+            self.core.set_active_project_context(
+                active_proj,
+                {
+                    "trace_id": turn_trace_id,
+                    "span_id": turn_span_id,
+                    "visited": (active_proj,),
+                    "hop": 0,
+                    "caller": "",
+                    "chat_id": chat_id,
+                },
+            )
         last_edit_time = time.time()
         last_edited_content = ""
         final_event: Optional[AgyEvent] = None
@@ -2093,6 +2214,7 @@ class AgyTelegramBot:
                     trace_id=turn_trace_id,
                     parent_span_id=turn_span_id,
                     visited_projects=(active_proj,),
+                    default_mode="session",
                 )
                 if combined_return_text:
                     followup_text = ""
@@ -2453,6 +2575,8 @@ class AgyTelegramBot:
             else:
                 await self._safe_send_message(chat_id=chat_id, text=err_text, reply_to_message_id=target_reply_id)
         finally:
+            if getattr(self, "core", None) is not None:
+                self.core.clear_active_project_context(active_proj, trace_id=turn_trace_id)
             if not turn_trace_logged:
                 turn_trace_logged = True
                 log_trace_span(

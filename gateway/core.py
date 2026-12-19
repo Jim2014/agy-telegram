@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Set, Tuple
 
@@ -22,7 +23,24 @@ from gateway.quota_fallback import QuotaFallbackManager, is_quota_exhausted_erro
 from gateway.config import COMPACT_TURN_REMINDER
 from gateway.control_plane import ControlPlaneDB, install_project_bus_rule
 from gateway.event_bus import EventBus
-from gateway.ipc_router import extract_ipc_calls, generate_span_id, generate_trace_id, log_trace_span
+from gateway.ipc_router import (
+    DEFAULT_GLOBAL_LIMIT_PER_HOUR,
+    DEFAULT_MAX_CALLS_PER_TRACE,
+    DEFAULT_MAX_HOPS,
+    DEFAULT_PAIR_LIMIT_PER_WINDOW,
+    DEFAULT_PAIR_WINDOW_SECONDS,
+    IPCCall,
+    IPCRateLimiter,
+    IPCResult,
+    extract_ipc_calls,
+    format_incoming_envelope,
+    format_return_envelope,
+    generate_span_id,
+    generate_trace_id,
+    log_ipc_event,
+    log_trace_span,
+    validate_ipc_call,
+)
 from gateway.lan_media import resolve_gateway_network_info
 from gateway.message_formatter import (
     extract_agy_action_blocks,
@@ -108,7 +126,18 @@ class GatewayCore:
         self._chat_locks: Dict[int, asyncio.Lock] = chat_locks if chat_locks is not None else {}
         self._project_bridges: Dict[str, AgyBridge] = {}
         self._project_locks: Dict[str, asyncio.Lock] = {}
+        self._project_idle_events: Dict[str, asyncio.Event] = {}
         self._busy_projects: Set[str] = set()
+        self._active_project_contexts: Dict[str, Dict[str, Any]] = {}
+        self._ipc_jobs: Dict[str, Dict[str, Any]] = {}
+        self._ipc_job_events: Dict[str, asyncio.Event] = {}
+        self._ipc_job_tasks: Dict[str, asyncio.Task] = {}
+        self.ipc_rate_limiter = IPCRateLimiter(
+            max_calls_per_trace=int(getattr(config, "ipc_max_calls_per_trace", DEFAULT_MAX_CALLS_PER_TRACE)),
+            pair_limit_per_window=int(getattr(config, "ipc_pair_limit_per_window", DEFAULT_PAIR_LIMIT_PER_WINDOW)),
+            pair_window_seconds=int(getattr(config, "ipc_pair_window_seconds", DEFAULT_PAIR_WINDOW_SECONDS)),
+            global_limit_per_hour=int(getattr(config, "ipc_global_limit_per_hour", DEFAULT_GLOBAL_LIMIT_PER_HOUR)),
+        )
         self._runtime_dir = runtime_dir or Path("runtime")
         self._turn_lock_file = turn_lock_file or (self._runtime_dir / "turn_active.lock")
         self._restart_flag_file = restart_flag_file or (self._runtime_dir / "restart.requested")
@@ -327,6 +356,655 @@ class GatewayCore:
                 if len(self._closed_turn_ids) > 256:
                     del self._closed_turn_ids[:-128]
             self._live_turns.pop(proj, None)
+
+    def set_active_project_context(self, project: str, context: Dict[str, Any]) -> None:
+        """Track the active turn's server-side IPC correlation context for a project."""
+        clean_proj = (project or "").strip()
+        if clean_proj:
+            self._active_project_contexts[clean_proj] = dict(context)
+
+    def get_active_project_context(self, project: str) -> Optional[Dict[str, Any]]:
+        """Return the active turn's IPC context for a project, if any."""
+        clean_proj = (project or "").strip()
+        ctx = self._active_project_contexts.get(clean_proj)
+        return dict(ctx) if ctx else None
+
+    def clear_active_project_context(self, project: str, trace_id: Optional[str] = None) -> None:
+        """Clear a project's active IPC context (only if trace_id matches when supplied)."""
+        clean_proj = (project or "").strip()
+        if not clean_proj:
+            return
+        if trace_id is not None:
+            cur = self._active_project_contexts.get(clean_proj)
+            if cur and cur.get("trace_id") != trace_id:
+                return
+        self._active_project_contexts.pop(clean_proj, None)
+
+    def _get_project_idle_event(self, pkey: str) -> asyncio.Event:
+        ev = self._project_idle_events.get(pkey)
+        if ev is None:
+            ev = asyncio.Event()
+            ev.set()
+            self._project_idle_events[pkey] = ev
+        return ev
+
+    def _resolve_ipc_chat_id(self, target_project: str, explicit_chat_id: Optional[int] = None) -> int:
+        """Resolve the Telegram chat_id owning target_project for IPC session routing."""
+        if explicit_chat_id:
+            return int(explicit_chat_id)
+        cp_proj = self.control_plane.get_project(target_project)
+        if cp_proj and int(cp_proj.get("chat_id") or 0):
+            return int(cp_proj["chat_id"])
+        default_cid = self.resolve_default_chat_id()
+        if default_cid:
+            return int(default_cid)
+        sessions = getattr(self.session_manager, "sessions", None)
+        if isinstance(sessions, dict) and sessions:
+            return int(next(iter(sessions.keys())))
+        return 0
+
+    def _prune_ipc_jobs(self, max_completed: int = 200) -> None:
+        completed = [
+            (jid, float(job.get("finished_at") or job.get("created_at") or 0.0))
+            for jid, job in self._ipc_jobs.items()
+            if job.get("status") != "running"
+        ]
+        if len(completed) <= max_completed:
+            return
+        completed.sort(key=lambda item: item[1])
+        for jid, _ in completed[:-max_completed]:
+            self._ipc_jobs.pop(jid, None)
+            self._ipc_job_events.pop(jid, None)
+            self._ipc_job_tasks.pop(jid, None)
+
+    def _ipc_result_to_dict(self, res: IPCResult) -> Dict[str, Any]:
+        return {
+            "target_project": res.target_project,
+            "source_project": res.source_project,
+            "status": res.status,
+            "response_content": res.response_content,
+            "duration_seconds": round(float(res.duration_seconds), 2),
+            "error_message": res.error_message,
+            "tools_executed": list(res.tools_executed),
+            "trace_id": res.trace_id,
+            "span_id": res.span_id,
+            "hop_count": res.hop_count,
+            "blocked_reason": res.blocked_reason,
+        }
+
+    def _preflight_ipc_check(
+        self,
+        source_project: str,
+        target_project: str,
+        message: str,
+        chat_id: Optional[int] = None,
+        trace_id: Optional[str] = None,
+        parent_span_id: Optional[str] = None,
+        visited_projects: Optional[Tuple[str, ...]] = None,
+        hop_count: Optional[int] = None,
+        rate_checked: bool = False,
+    ) -> Tuple[Optional[Tuple[str, str]], Dict[str, Any]]:
+        """Validate target registration, control status, cycle/hop guardrails, and rate limits."""
+        src = (source_project or "").strip()
+        tgt = (target_project or "").strip()
+        ctx = self.get_active_project_context(src) or {}
+
+        eff_trace_id = (trace_id or "").strip() or str(ctx.get("trace_id") or "") or generate_trace_id()
+        eff_parent_span = parent_span_id or ctx.get("span_id") or None
+        eff_chat_id = self._resolve_ipc_chat_id(tgt, explicit_chat_id=chat_id or ctx.get("chat_id") or None)
+
+        if visited_projects is not None:
+            base_visited = tuple(p for p in visited_projects if p)
+        elif ctx.get("visited"):
+            base_visited = tuple(p for p in ctx["visited"] if p)
+        else:
+            base_visited = (src,) if src else ()
+        if src and src not in base_visited:
+            base_visited = base_visited + (src,)
+
+        ctx_hop = int(ctx.get("hop") or 0)
+        eff_hop = max(int(hop_count) if hop_count else 1, ctx_hop + 1 if ctx_hop else 1, len(base_visited))
+        max_hops = int(getattr(self.config, "ipc_max_hops", DEFAULT_MAX_HOPS))
+        meta = {
+            "source_project": src,
+            "target_project": tgt,
+            "chat_id": eff_chat_id,
+            "trace_id": eff_trace_id,
+            "parent_span_id": eff_parent_span,
+            "visited_projects": base_visited,
+            "hop_count": eff_hop,
+            "caller": str(ctx.get("caller") or ""),
+            "target_path": "",
+            "target_perm": getattr(self.config, "default_permission_preset", "auto"),
+        }
+
+        if not tgt:
+            return ("INVALID_TARGET", "Target project name cannot be empty."), meta
+        if not (message or "").strip():
+            return ("EMPTY_MESSAGE", "IPC message body cannot be empty."), meta
+
+        # Direct reverse-reply guard: give a clear Request-Reply directive error
+        if meta["caller"] and tgt == meta["caller"]:
+            return (
+                "CYCLE_DETECTED",
+                (
+                    f"Reverse IPC blocked: '{src}' is currently answering a direct request from '{tgt}'. "
+                    f"Simply respond in plain text — your reply is automatically returned to '{tgt}'."
+                ),
+            ), meta
+
+        call_obj = IPCCall(
+            target_project=tgt,
+            content=message,
+            source_project=src,
+            hop_count=eff_hop,
+            trace_id=eff_trace_id,
+            visited_projects=base_visited,
+        )
+        violation = validate_ipc_call(call_obj, max_hops=max_hops, visited_projects=base_visited)
+        if violation:
+            return violation, meta
+
+        # Resolve target project path & control status
+        cp_proj = self.control_plane.get_project(tgt)
+        sess = self.session_manager.get_session(eff_chat_id) if eff_chat_id else None
+        sess_proj = (sess.projects or {}).get(tgt) if sess else None
+        if not cp_proj and not sess_proj:
+            avail_names = sorted(
+                set((sess.projects or {}).keys() if sess else ())
+                | {p["name"] for p in self.control_plane.list_projects()}
+            )
+            avail = ", ".join(avail_names) or "none"
+            return (
+                "UNREGISTERED_PROJECT",
+                f"Target project '{tgt}' is not registered. Available projects: {avail}",
+            ), meta
+
+        if cp_proj and cp_proj.get("status") in ("paused", "stopped"):
+            status_str = str(cp_proj["status"])
+            return (
+                f"PROJECT_{status_str.upper()}",
+                f"Target project '{tgt}' is currently {status_str} and cannot accept IPC requests.",
+            ), meta
+
+        target_path = (
+            (sess_proj or {}).get("path")
+            or (cp_proj or {}).get("path")
+            or getattr(self.config, "agy_working_dir", "")
+            or os.getcwd()
+        )
+        meta["target_path"] = target_path
+        if sess is not None:
+            meta["target_perm"] = sess.get_permission_preset(
+                project_name=tgt,
+                default=getattr(self.config, "default_permission_preset", "auto"),
+            )
+
+        if not rate_checked:
+            rl_violation = self.ipc_rate_limiter.check_and_record(src, tgt, trace_id=eff_trace_id)
+            if rl_violation:
+                return rl_violation, meta
+
+        return None, meta
+
+    async def dispatch_project_message(
+        self,
+        source_project: str,
+        target_project: str,
+        message: str,
+        chat_id: Optional[int] = None,
+        mode: str = "session",
+        trace_id: Optional[str] = None,
+        parent_span_id: Optional[str] = None,
+        visited_projects: Optional[Tuple[str, ...]] = None,
+        hop_count: Optional[int] = None,
+        timeout_seconds: Optional[float] = None,
+        busy_wait_seconds: Optional[float] = None,
+        rate_checked: bool = False,
+        on_tool: Optional[Callable[[str, List[str], float], Any]] = None,
+    ) -> IPCResult:
+        """Dispatch a cross-project request into target's active session (default) or ephemeral worker."""
+        eff_mode = (mode or "session").strip().lower()
+        if eff_mode not in ("session", "ephemeral"):
+            eff_mode = "session"
+
+        violation, meta = self._preflight_ipc_check(
+            source_project=source_project,
+            target_project=target_project,
+            message=message,
+            chat_id=chat_id,
+            trace_id=trace_id,
+            parent_span_id=parent_span_id,
+            visited_projects=visited_projects,
+            hop_count=hop_count,
+            rate_checked=rate_checked,
+        )
+        src = meta["source_project"]
+        tgt = meta["target_project"]
+        eff_trace_id = meta["trace_id"]
+        eff_parent_span = meta["parent_span_id"]
+        eff_hop = int(meta["hop_count"])
+        eff_chat_id = int(meta["chat_id"])
+        target_perm = str(meta["target_perm"])
+        child_span_id = generate_span_id()
+        trace_path = Path(getattr(self.config, "traces_file", "runtime/traces.jsonl"))
+
+        if violation:
+            code, err_msg = violation
+            logger.warning("IPC call blocked (%s) [trace=%s]: %s", code, eff_trace_id[:8], err_msg)
+            log_ipc_event(src, tgt, "BLOCKED", f"{code}: {err_msg} | hop={eff_hop}", trace_id=eff_trace_id)
+            self.control_plane.record_event(
+                event_type="ipc",
+                source_project=src,
+                target=tgt,
+                level="warning",
+                title=f"IPC Blocked ({code})",
+                summary=err_msg[:180],
+                delivered=False,
+                blocked_reason=code,
+                metadata={"trace_id": eff_trace_id, "hop": eff_hop, "mode": eff_mode},
+            )
+            log_trace_span(
+                trace_id=eff_trace_id,
+                span_id=child_span_id,
+                parent_span_id=eff_parent_span,
+                operation="ipc_call",
+                status=code,
+                duration_ms=0.0,
+                source_project=src,
+                target_project=tgt,
+                hop=eff_hop,
+                permission_preset=target_perm,
+                error=err_msg,
+                metadata={"mode": eff_mode},
+                trace_file=trace_path,
+            )
+            return IPCResult(
+                target_project=tgt,
+                source_project=src,
+                status="ERROR",
+                response_content="",
+                error_message=err_msg,
+                trace_id=eff_trace_id,
+                span_id=child_span_id,
+                hop_count=eff_hop,
+                blocked_reason=code,
+            )
+
+        target_path = meta["target_path"]
+        base_visited = tuple(meta["visited_projects"])
+        next_visited = base_visited + (tgt,)
+        eff_timeout = float(
+            timeout_seconds
+            if timeout_seconds is not None
+            else getattr(self.config, "ipc_timeout_seconds", getattr(self.config, "agy_timeout_seconds", 300))
+        )
+        eff_busy_wait = float(
+            busy_wait_seconds
+            if busy_wait_seconds is not None
+            else getattr(self.config, "ipc_busy_wait_seconds", 120)
+        )
+
+        log_ipc_event(
+            src,
+            tgt,
+            "DISPATCH",
+            f"Mode: {eff_mode} | Task: {message[:100]} | hop={eff_hop}",
+            trace_id=eff_trace_id,
+        )
+        self.control_plane.record_event(
+            event_type="ipc",
+            source_project=src,
+            target=tgt,
+            level="info",
+            title=f"IPC Dispatch ({eff_mode}, hop={eff_hop})",
+            summary=message[:180],
+            delivered=True,
+            metadata={"trace_id": eff_trace_id, "hop": eff_hop, "mode": eff_mode},
+        )
+
+        start_ts = time.time()
+        tools_log: List[str] = []
+        reply_text = ""
+        is_error = False
+        error_reason = ""
+        blocked_code = ""
+
+        async def _notify_tool(summary: str) -> None:
+            if not on_tool:
+                return
+            try:
+                maybe_coro = on_tool(summary, list(tools_log), time.time() - start_ts)
+                if asyncio.iscoroutine(maybe_coro):
+                    await maybe_coro
+            except Exception:
+                pass
+
+        try:
+            if eff_mode == "session":
+                envelope_prompt = format_incoming_envelope(
+                    source=src,
+                    target=tgt,
+                    body=message,
+                    hop_count=eff_hop,
+                    trace_id=eff_trace_id,
+                    visited_projects=next_visited,
+                    reply_mode="direct",
+                )
+
+                async def _consume_session_turn() -> None:
+                    nonlocal reply_text, is_error, error_reason, blocked_code
+                    async for ev in self.run_streaming_turn(
+                        chat_id=eff_chat_id,
+                        project=tgt,
+                        prompt=envelope_prompt,
+                        source=f"ipc:{src}",
+                        switch_active=False,
+                        handle_ipc=True,
+                        skip_voice=True,
+                        trace_id=eff_trace_id,
+                        visited_projects=next_visited,
+                        ipc_hop=eff_hop,
+                        ipc_caller=src,
+                        busy_wait_seconds=eff_busy_wait,
+                        display_prompt=message,
+                    ):
+                        ev_type = ev.get("type")
+                        if ev_type == "tool":
+                            sum_txt = str(ev.get("summary") or "").strip()
+                            if sum_txt:
+                                if tools_log and tools_log[-1].endswith("..."):
+                                    tools_log[-1] = sum_txt
+                                else:
+                                    tools_log.append(sum_txt)
+                                await _notify_tool(sum_txt)
+                        elif ev_type == "error":
+                            is_error = True
+                            error_reason = str(ev.get("error") or "Target session error")
+                        elif ev_type == "done":
+                            reply_text = str(ev.get("text") or "").strip()
+
+                await asyncio.wait_for(_consume_session_turn(), timeout=eff_timeout)
+            else:
+                envelope_prompt = format_incoming_envelope(
+                    source=src,
+                    target=tgt,
+                    body=message,
+                    hop_count=eff_hop,
+                    trace_id=eff_trace_id,
+                    visited_projects=next_visited,
+                    reply_mode="direct",
+                )
+                session = self.session_manager.get_session(eff_chat_id)
+                eff_model = session.model or getattr(self.config, "default_model", None) or None
+                eff_effort = session.effort or getattr(self.config, "default_effort", None) or None
+                bridge = self.get_or_create_bridge(eff_chat_id, target_path, None, project=tgt)
+
+                async def _consume_ephemeral() -> None:
+                    nonlocal reply_text, is_error, error_reason
+                    async for event in bridge.run_ephemeral_worker(
+                        prompt=envelope_prompt,
+                        working_dir=target_path,
+                        conversation_id=None,
+                        model=eff_model,
+                        effort=eff_effort,
+                        timeout_seconds=int(eff_timeout),
+                        permission_preset=target_perm,
+                    ):
+                        if event.type == "init" and event.conversation_id:
+                            if tgt in session.projects:
+                                session.projects[tgt]["last_ipc_conversation_id"] = event.conversation_id
+                                self.session_manager.save()
+                            log_ipc_event(tgt, src, "INIT", f"Ephemeral conv_id={event.conversation_id}", trace_id=eff_trace_id)
+                        elif event.type == "tool":
+                            raw_sum = format_tool_summary(
+                                tool_name=event.tool_name or "",
+                                state=event.tool_state or "ACTIVE",
+                                tool_info=event.tool_info or {},
+                                duration_seconds=event.duration_seconds,
+                            )
+                            plain_sum = html_to_plain(raw_sum)
+                            if plain_sum:
+                                if tools_log and tools_log[-1].endswith("..."):
+                                    tools_log[-1] = plain_sum
+                                else:
+                                    tools_log.append(plain_sum)
+                                await _notify_tool(plain_sum)
+                        elif event.type in ("text", "text_delta"):
+                            reply_text += (event.text_delta or getattr(event, "content", "") or "")
+                        elif event.type in ("result", "done"):
+                            if event.response:
+                                reply_text = event.response
+                            if event.status and event.status.upper() in ("ERROR", "FAILED", "FAILURE"):
+                                is_error = True
+                                error_reason = event.response or "Worker failure"
+                            break
+                        elif event.type == "error":
+                            is_error = True
+                            error_reason = event.response or "Worker error encountered"
+                            break
+
+                await asyncio.wait_for(_consume_ephemeral(), timeout=eff_timeout)
+                reply_text, _ = extract_agy_voice_block(reply_text)
+                reply_text, _ = extract_agy_action_blocks(reply_text)
+                reply_text, _ = extract_ipc_calls(reply_text, default_source=tgt, default_trace_id=eff_trace_id)
+                reply_text = reply_text.strip()
+        except asyncio.TimeoutError:
+            is_error = True
+            blocked_code = "IPC_TIMEOUT"
+            error_reason = f"IPC request to '{tgt}' timed out after {eff_timeout:.0f}s."
+        except RuntimeError as e:
+            is_error = True
+            msg_str = str(e)
+            if msg_str.startswith("TARGET_BUSY:"):
+                blocked_code = "TARGET_BUSY"
+            error_reason = msg_str
+        except Exception as e:
+            is_error = True
+            error_reason = str(e)
+            logger.error("IPC dispatch error [%s -> %s]: %s", src, tgt, e, exc_info=True)
+
+        dur = time.time() - start_ts
+        log_ipc_event(
+            tgt,
+            src,
+            "COMPLETE" if not is_error else "FAILED",
+            f"Status: {'SUCCESS' if not is_error else 'ERROR'} | Mode: {eff_mode} | Duration: {dur:.2f}s | Summary: {(error_reason if is_error else reply_text)[:120]}",
+            trace_id=eff_trace_id,
+        )
+        self.control_plane.record_event(
+            event_type="ipc",
+            source_project=tgt,
+            target=src,
+            level="error" if is_error else "info",
+            title=f"IPC {'FAILED' if is_error else 'COMPLETE'} ({dur:.1f}s)",
+            summary=(error_reason if is_error else reply_text)[:180],
+            delivered=not is_error,
+            blocked_reason=blocked_code,
+            metadata={"trace_id": eff_trace_id, "hop": eff_hop, "mode": eff_mode},
+        )
+        log_trace_span(
+            trace_id=eff_trace_id,
+            span_id=child_span_id,
+            parent_span_id=eff_parent_span,
+            operation="ipc_call",
+            status=blocked_code or ("ERROR" if is_error else "SUCCESS"),
+            duration_ms=round(dur * 1000.0, 1),
+            source_project=src,
+            target_project=tgt,
+            hop=eff_hop,
+            permission_preset=target_perm,
+            error=error_reason if is_error else "",
+            metadata={"mode": eff_mode},
+            trace_file=trace_path,
+        )
+        return IPCResult(
+            target_project=tgt,
+            source_project=src,
+            status="ERROR" if is_error else "SUCCESS",
+            response_content=reply_text,
+            duration_seconds=dur,
+            error_message=error_reason if is_error else "",
+            tools_executed=tools_log,
+            trace_id=eff_trace_id,
+            span_id=child_span_id,
+            hop_count=eff_hop,
+            blocked_reason=blocked_code,
+        )
+
+    def start_ipc_job(
+        self,
+        source_project: str,
+        target_project: str,
+        message: str,
+        chat_id: Optional[int] = None,
+        mode: str = "session",
+        trace_id: Optional[str] = None,
+        parent_span_id: Optional[str] = None,
+        visited_projects: Optional[Tuple[str, ...]] = None,
+        hop_count: Optional[int] = None,
+        timeout_seconds: Optional[float] = None,
+        busy_wait_seconds: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Validate guardrails upfront and launch an asynchronous cross-project IPC job."""
+        eff_mode = (mode or "session").strip().lower()
+        if eff_mode not in ("session", "ephemeral"):
+            eff_mode = "session"
+
+        violation, meta = self._preflight_ipc_check(
+            source_project=source_project,
+            target_project=target_project,
+            message=message,
+            chat_id=chat_id,
+            trace_id=trace_id,
+            parent_span_id=parent_span_id,
+            visited_projects=visited_projects,
+            hop_count=hop_count,
+            rate_checked=False,
+        )
+        if violation:
+            code, err_msg = violation
+            log_ipc_event(
+                meta["source_project"],
+                meta["target_project"],
+                "BLOCKED",
+                f"{code}: {err_msg} | hop={meta['hop_count']}",
+                trace_id=meta["trace_id"],
+            )
+            return {
+                "ok": False,
+                "blocked": True,
+                "code": code,
+                "error": err_msg,
+            }
+
+        job_id = uuid.uuid4().hex[:10]
+        now = time.time()
+        job: Dict[str, Any] = {
+            "job_id": job_id,
+            "source_project": meta["source_project"],
+            "target_project": meta["target_project"],
+            "mode": eff_mode,
+            "message": message.strip()[:300],
+            "status": "running",
+            "trace_id": meta["trace_id"],
+            "hop_count": int(meta["hop_count"]),
+            "created_at": now,
+            "finished_at": None,
+            "result": None,
+            "error": "",
+            "blocked_reason": "",
+        }
+        ev = asyncio.Event()
+        self._ipc_jobs[job_id] = job
+        self._ipc_job_events[job_id] = ev
+        self._prune_ipc_jobs()
+
+        async def _runner() -> None:
+            try:
+                res = await self.dispatch_project_message(
+                    source_project=meta["source_project"],
+                    target_project=meta["target_project"],
+                    message=message,
+                    chat_id=int(meta["chat_id"]),
+                    mode=eff_mode,
+                    trace_id=meta["trace_id"],
+                    parent_span_id=meta["parent_span_id"],
+                    visited_projects=tuple(meta["visited_projects"]),
+                    hop_count=int(meta["hop_count"]),
+                    timeout_seconds=timeout_seconds,
+                    busy_wait_seconds=busy_wait_seconds,
+                    rate_checked=True,
+                )
+                job["result"] = self._ipc_result_to_dict(res)
+                job["status"] = "completed" if res.status == "SUCCESS" else "error"
+                job["error"] = res.error_message
+                job["blocked_reason"] = res.blocked_reason
+            except Exception as exc:
+                job["status"] = "error"
+                job["error"] = str(exc)
+            finally:
+                job["finished_at"] = time.time()
+                ev.set()
+                self._prune_ipc_jobs()
+
+        self._ipc_job_tasks[job_id] = asyncio.create_task(_runner())
+        return {"ok": True, "job": dict(job)}
+
+    def get_ipc_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        """Return a snapshot dict of a single IPC job by job_id."""
+        job = self._ipc_jobs.get((job_id or "").strip())
+        return dict(job) if job else None
+
+    def list_ipc_jobs(self, source_project: Optional[str] = None, limit: int = 20) -> List[Dict[str, Any]]:
+        """List recent IPC jobs ordered newest-first, optionally filtered by source_project."""
+        items = list(self._ipc_jobs.values())
+        if source_project:
+            src_clean = source_project.strip()
+            items = [j for j in items if j.get("source_project") == src_clean or j.get("target_project") == src_clean]
+        items.sort(key=lambda j: float(j.get("created_at") or 0.0), reverse=True)
+        return [dict(j) for j in items[: max(1, int(limit))]]
+
+    async def wait_ipc_jobs(
+        self,
+        job_ids: List[str],
+        timeout_seconds: float = 300.0,
+    ) -> Dict[str, Any]:
+        """Await completion of one or more async IPC jobs concurrently up to timeout_seconds."""
+        clean_ids = [str(j).strip() for j in job_ids if str(j).strip()]
+        if not clean_ids:
+            return {"ok": False, "error": "No job IDs provided.", "all_done": False, "jobs": []}
+
+        missing = [jid for jid in clean_ids if jid not in self._ipc_jobs]
+        if missing:
+            return {
+                "ok": False,
+                "error": f"Unknown IPC job ID(s): {', '.join(missing)}",
+                "all_done": False,
+                "jobs": [self.get_ipc_job(jid) for jid in clean_ids if jid in self._ipc_jobs],
+            }
+
+        pending_waiters = []
+        for jid in clean_ids:
+            ev = self._ipc_job_events.get(jid)
+            if ev is not None and not ev.is_set():
+                pending_waiters.append(asyncio.create_task(ev.wait()))
+
+        if pending_waiters:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*pending_waiters),
+                    timeout=max(0.5, float(timeout_seconds)),
+                )
+            except asyncio.TimeoutError:
+                for t in pending_waiters:
+                    if not t.done():
+                        t.cancel()
+                await asyncio.gather(*pending_waiters, return_exceptions=True)
+
+        jobs = [dict(self._ipc_jobs[jid]) for jid in clean_ids]
+        all_done = all(j.get("status") != "running" for j in jobs)
+        return {"ok": True, "all_done": all_done, "jobs": jobs}
 
     def get_live_turn(self, project: str = "") -> Optional[Dict[str, Any]]:
         """Return JSON-serializable live snapshot of an in-flight turn for project."""
@@ -1041,31 +1719,81 @@ class GatewayCore:
         project: str,
         prompt: str,
         source: str = "web",
+        switch_active: bool = True,
+        handle_ipc: bool = True,
+        skip_voice: bool = False,
+        trace_id: Optional[str] = None,
+        visited_projects: Optional[Tuple[str, ...]] = None,
+        ipc_hop: int = 0,
+        ipc_caller: str = "",
+        busy_wait_seconds: float = 0.0,
+        display_prompt: Optional[str] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         """Execute a shared streaming turn, persisting messages and broadcasting to EventBus."""
         session = self.session_manager.get_session(chat_id)
         target_proj = (project or "").strip() or session.active_project or "default"
         pkey = self._project_key(chat_id, target_proj)
-        async with self.get_project_lock(chat_id, target_proj):
-            session = self.session_manager.get_session(chat_id)
-            if self.is_project_busy(chat_id, target_proj):
-                raise RuntimeError(f"Project '{target_proj}' is currently busy. Use Steer or Stop first.")
+        deadline = time.time() + max(0.0, float(busy_wait_seconds or 0.0))
 
-            if target_proj not in session.projects:
-                cp_proj = self.control_plane.get_project(target_proj)
-                target_path = (cp_proj or {}).get("path") or self.config.agy_working_dir or os.getcwd()
-                self.session_manager.create_project(chat_id, target_proj, target_path)
-            elif session.active_project != target_proj:
-                self.session_manager.open_project(chat_id, target_proj)
+        while True:
+            async with self.get_project_lock(chat_id, target_proj):
+                session = self.session_manager.get_session(chat_id)
+                if not self.is_project_busy(chat_id, target_proj):
+                    if target_proj not in session.projects:
+                        cp_proj = self.control_plane.get_project(target_proj)
+                        target_path = (cp_proj or {}).get("path") or self.config.agy_working_dir or os.getcwd()
+                        if switch_active:
+                            self.session_manager.create_project(chat_id, target_proj, target_path)
+                        else:
+                            session.projects[target_proj] = {
+                                "path": target_path,
+                                "conversation_id": None,
+                                "stats": {"total_turns": 0, "total_tokens": 0, "thinking_tokens": 0, "total_duration_seconds": 0.0},
+                            }
+                            self.session_manager.save()
+                    elif switch_active and session.active_project != target_proj:
+                        self.session_manager.open_project(chat_id, target_proj)
 
-            session = self.session_manager.get_session(chat_id)
-            self._busy_projects.add(pkey)
-            self.session_manager.set_busy(chat_id, True)
-            self.active_prompt_count += 1
-            self.write_turn_lock()
+                    session = self.session_manager.get_session(chat_id)
+                    self._busy_projects.add(pkey)
+                    self._get_project_idle_event(pkey).clear()
+                    self.session_manager.set_busy(chat_id, True)
+                    self.active_prompt_count += 1
+                    self.write_turn_lock()
+                    break
 
-        turn_trace_id = generate_trace_id()
+                if busy_wait_seconds <= 0.0:
+                    raise RuntimeError(f"Project '{target_proj}' is currently busy. Use Steer or Stop first.")
+                remaining = deadline - time.time()
+                if remaining <= 0.0:
+                    raise RuntimeError(
+                        f"TARGET_BUSY: Project '{target_proj}' remained busy after {busy_wait_seconds:.0f}s."
+                    )
+                idle_ev = self._get_project_idle_event(pkey)
+
+            try:
+                await asyncio.wait_for(idle_ev.wait(), timeout=remaining)
+            except asyncio.TimeoutError:
+                raise RuntimeError(
+                    f"TARGET_BUSY: Project '{target_proj}' remained busy after {busy_wait_seconds:.0f}s."
+                )
+
+        turn_trace_id = trace_id or generate_trace_id()
         turn_span_id = generate_span_id()
+        current_visited = tuple(p for p in (visited_projects or ()) if p)
+        if target_proj not in current_visited:
+            current_visited = current_visited + (target_proj,)
+        self.set_active_project_context(
+            target_proj,
+            {
+                "trace_id": turn_trace_id,
+                "span_id": turn_span_id,
+                "visited": current_visited,
+                "hop": int(ipc_hop or 0),
+                "caller": ipc_caller,
+                "chat_id": chat_id,
+            },
+        )
         start_ts = time.time()
         proj_meta = (session.projects or {}).get(target_proj) or {}
         proj_conv_id = proj_meta.get("conversation_id") or None
@@ -1082,9 +1810,10 @@ class GatewayCore:
             else None
         )
 
+        visible_user_text = display_prompt if display_prompt is not None else prompt
         self.record_user_message(
             project=target_proj,
-            text=prompt,
+            text=visible_user_text,
             source=source,
             chat_id=chat_id,
             conversation_id=proj_conv_id or "",
@@ -1311,10 +2040,114 @@ class GatewayCore:
             clean_reply = parsed["clean_text"]
             actions_dicts = [{"label": a.label, "action": a.action} for a in parsed["action_items"]]
             voice_dict = (
-                {"text": parsed["voice_block"].text, "lang": parsed["voice_block"].lang}
-                if parsed["voice_block"]
-                else {}
+                {}
+                if skip_voice
+                else (
+                    {"text": parsed["voice_block"].text, "lang": parsed["voice_block"].lang}
+                    if parsed["voice_block"]
+                    else {}
+                )
             )
+
+            # Unified [AGY_IPC] execution across Web UI and shared turns
+            ipc_calls = parsed.get("ipc_calls") or []
+            if handle_ipc and ipc_calls:
+                ipc_results: List[IPCResult] = []
+                return_envelopes: List[str] = []
+                for ic in ipc_calls:
+                    yield {"type": "status", "text": f"📨 Delegating to {ic.target_project}..."}
+                    ires = await self.dispatch_project_message(
+                        source_project=target_proj,
+                        target_project=ic.target_project,
+                        message=ic.content,
+                        chat_id=chat_id,
+                        mode=ic.mode or "session",
+                        trace_id=turn_trace_id,
+                        parent_span_id=turn_span_id,
+                        visited_projects=current_visited,
+                        hop_count=max(int(ic.hop_count or 1), int(ipc_hop or 0) + 1),
+                    )
+                    ipc_results.append(ires)
+                    env_body = (
+                        ires.response_content
+                        if ires.status == "SUCCESS"
+                        else f"Error ({ires.blocked_reason or 'FAILED'}): {ires.error_message}"
+                    )
+                    return_envelopes.append(
+                        format_return_envelope(
+                            source=ires.target_project,
+                            target=target_proj,
+                            body=env_body,
+                            status=ires.status,
+                            trace_id=turn_trace_id,
+                        )
+                    )
+
+                combined_return = "\n\n".join(return_envelopes).strip()
+                if combined_return:
+                    followup_text = ""
+                    try:
+                        async for f_ev in bridge.run_streaming(
+                            prompt=combined_return,
+                            conversation_id=conv_id or proj_conv_id,
+                            working_dir=effective_dir,
+                            model=run_model,
+                            effort=effective_effort,
+                            permission_preset=effective_perm,
+                            extra_env=turn_extra_env,
+                            extra_settings=fallback_settings,
+                        ):
+                            if f_ev.type == "tool":
+                                f_sum = html_to_plain(
+                                    format_tool_summary(
+                                        f_ev.tool_name or "tool",
+                                        f_ev.tool_state or "ACTIVE",
+                                        f_ev.tool_info or {},
+                                        duration_seconds=f_ev.duration_seconds,
+                                    )
+                                )
+                                if f_sum and f_ev.tool_state in ("DONE", "ERROR"):
+                                    tools_used.append(f_sum)
+                                yield {
+                                    "type": "tool",
+                                    "step_index": f_ev.step_index,
+                                    "tool_name": f_ev.tool_name,
+                                    "state": f_ev.tool_state,
+                                    "duration_seconds": f_ev.duration_seconds,
+                                    "summary": f_sum,
+                                }
+                            elif f_ev.type == "text_delta":
+                                followup_text += f_ev.text_delta
+                                yield {"type": "text_delta", "text": f_ev.text_delta}
+                            elif f_ev.type in ("result", "done"):
+                                if f_ev.response:
+                                    followup_text = f_ev.response
+                                if getattr(f_ev, "duration_seconds", None):
+                                    dur_sec += float(f_ev.duration_seconds)
+                                break
+                    except Exception as fe:
+                        logger.warning("IPC followup turn failed for %s: %s", target_proj, fe)
+
+                    if followup_text:
+                        f_parsed = extract_turn_protocols(followup_text, default_source=target_proj, trace_id=turn_trace_id)
+                        clean_reply = f_parsed["clean_text"]
+                        if f_parsed["action_items"]:
+                            actions_dicts = [{"label": a.label, "action": a.action} for a in f_parsed["action_items"]]
+                        if not skip_voice and f_parsed["voice_block"]:
+                            voice_dict = {"text": f_parsed["voice_block"].text, "lang": f_parsed["voice_block"].lang}
+                    elif ipc_results:
+                        fallback_blocks = []
+                        for r in ipc_results:
+                            if r.status == "SUCCESS" and r.response_content:
+                                fallback_blocks.append(f"**📬 [{r.target_project}] Result:**\n{r.response_content}")
+                            elif r.status == "ERROR":
+                                fallback_blocks.append(f"**⚠️ [{r.target_project}] Failed:**\n{r.error_message}")
+                        if fallback_blocks:
+                            joined = "\n\n".join(fallback_blocks)
+                            clean_reply = f"{clean_reply}\n\n{joined}".strip() if clean_reply else joined
+
+            if skip_voice:
+                voice_dict = {}
 
             turn_tokens = int(usage_stats.get("total_tokens") or 0)
             self.session_manager.record_turn_stats(
@@ -1332,7 +2165,7 @@ class GatewayCore:
                 "tokens": turn_tokens,
                 "conv_tokens": int(active_stats.get("total_tokens") or 0),
             }
-            if self._quota_fetcher is not None:
+            if self._quota_fetcher is not None and not skip_voice:
                 try:
                     q_summary = await asyncio.wait_for(self._quota_fetcher(effective_model), timeout=4.0)
                     if isinstance(q_summary, dict):
@@ -1414,7 +2247,9 @@ class GatewayCore:
                 if len(self._closed_turn_ids) > 256:
                     del self._closed_turn_ids[:-128]
             self._live_turns.pop(target_proj, None)
+            self.clear_active_project_context(target_proj, trace_id=turn_trace_id)
             self._busy_projects.discard(pkey)
+            self._get_project_idle_event(pkey).set()
             self.session_manager.set_busy(chat_id, self._chat_has_busy_projects(chat_id))
             self.active_prompt_count = max(0, self.active_prompt_count - 1)
             self.clear_turn_lock_if_idle()

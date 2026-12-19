@@ -2404,10 +2404,16 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           const actionsHtml = m.role === "assistant" ? renderActionChipsHtml(m.actions) : "";
           const metaHtml = m.role === "assistant" ? renderReplyMetaHtml(m.meta) : "";
           const voiceHtml = m.role === "assistant" ? renderVoiceFootHtml(m.id) : "";
+          const rawSrc = String(m.source || "web");
+          const isIpcMsg = rawSrc.startsWith("ipc:");
+          const ipcFrom = isIpcMsg ? rawSrc.slice(4) : "";
+          const headLabel = isIpcMsg
+            ? (m.role === "user" ? `📨 From ${{esc(ipcFrom)}} (IPC)` : `🤖 agy (reply to ${{esc(ipcFrom)}})`)
+            : `${{m.role === "user" ? "🧑 You" : "🤖 agy"}} (${{esc(rawSrc)}})`;
           return `
             <div class="msg ${{m.role === "user" ? "user" : "assistant"}}">
               <div class="msg-head">
-                <span>${{m.role === "user" ? "🧑 You" : "🤖 agy"}} (${{esc(m.source || "web")}})</span>
+                <span>${{headLabel}}</span>
                 <span>${{esc(fmtTs(m.timestamp))}}</span>
               </div>
               ${{toolsHtml}}

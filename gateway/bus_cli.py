@@ -78,6 +78,10 @@ def _build_parser() -> argparse.ArgumentParser:
             "  agy-bus schedule add --every 30m --prompt \"Check unread items\" --kind heartbeat\n"
             "  agy-bus schedule pause <task_id>\n"
             "  agy-bus schedule delete <task_id>\n"
+            "  agy-bus ask --to learner \"Check current mastery status\"\n"
+            "  agy-bus dispatch --to ReadX \"Add start.sh and stop.sh\"\n"
+            "  agy-bus wait <job_id_1> <job_id_2>\n"
+            "  agy-bus jobs\n"
         ),
     )
     parser.add_argument(
@@ -202,6 +206,46 @@ def _build_parser() -> argparse.ArgumentParser:
     sch_del = sch_sub.add_parser("delete", help="Delete one of this project's scheduled tasks")
     sch_del.add_argument("task_id", help="Task ID to delete")
 
+    ask_p = sub.add_parser(
+        "ask",
+        help="Send a synchronous request into another project's active session",
+        description="Deliver a request into target's active session (default) and wait for its reply.",
+    )
+    ask_p.add_argument("--to", required=True, help="Target registered project name")
+    ask_p.add_argument("--mode", default="session", choices=["session", "ephemeral"], help="Target mode (default: session)")
+    ask_p.add_argument("--message", dest="message_opt", default="", help="Request message body")
+    ask_p.add_argument("--wait-busy", type=float, default=None, help="Max seconds to wait if target session is busy")
+    ask_p.add_argument("--call-timeout", type=float, default=300.0, help="Max seconds to wait for target reply (default: 300)")
+    ask_p.add_argument("message", nargs="?", default="", help="Request message body (positional alternative to --message)")
+
+    disp_p = sub.add_parser(
+        "dispatch",
+        help="Asynchronously dispatch a task to another project's session and return a job_id",
+        description="Queue a cross-project session task for parallel fan-out; collect results with 'agy-bus wait'.",
+    )
+    disp_p.add_argument("--to", required=True, help="Target registered project name")
+    disp_p.add_argument("--mode", default="session", choices=["session", "ephemeral"], help="Target mode (default: session)")
+    disp_p.add_argument("--message", dest="message_opt", default="", help="Task message body")
+    disp_p.add_argument("--wait-busy", type=float, default=None, help="Max seconds to wait if target session is busy")
+    disp_p.add_argument("--call-timeout", type=float, default=300.0, help="Max seconds for target execution (default: 300)")
+    disp_p.add_argument("message", nargs="?", default="", help="Task message body (positional alternative to --message)")
+
+    wait_p = sub.add_parser(
+        "wait",
+        help="Wait for one or more dispatched IPC jobs to finish",
+        description="Block until all specified job_ids complete or timeout expires.",
+    )
+    wait_p.add_argument("job_ids", nargs="+", help="One or more job IDs returned by 'agy-bus dispatch'")
+    wait_p.add_argument("--call-timeout", type=float, default=300.0, help="Max seconds to wait (default: 300)")
+
+    jobs_p = sub.add_parser(
+        "jobs",
+        help="Inspect recent cross-project IPC jobs and rate-limit counters",
+        description="List recent IPC jobs or inspect one job by ID, alongside active guardrail usage.",
+    )
+    jobs_p.add_argument("--id", dest="job_id", default="", help="Optional specific job ID to inspect")
+    jobs_p.add_argument("--limit", type=int, default=20, help="Max jobs to list (default: 20)")
+
     return parser
 
 
@@ -251,6 +295,33 @@ def _build_request_payload(args: argparse.Namespace) -> Dict[str, Any]:
         elif args.schedule_cmd == "delete":
             payload["action"] = "schedule_delete"
             payload["task_id"] = args.task_id
+    elif args.command == "ask":
+        msg = (getattr(args, "message_opt", "") or getattr(args, "message", "") or "").strip()
+        payload["action"] = "ipc_ask"
+        payload["to"] = args.to.strip()
+        payload["message"] = msg
+        payload["mode"] = args.mode
+        payload["timeout_seconds"] = float(args.call_timeout)
+        if args.wait_busy is not None:
+            payload["busy_wait_seconds"] = float(args.wait_busy)
+    elif args.command == "dispatch":
+        msg = (getattr(args, "message_opt", "") or getattr(args, "message", "") or "").strip()
+        payload["action"] = "ipc_dispatch"
+        payload["to"] = args.to.strip()
+        payload["message"] = msg
+        payload["mode"] = args.mode
+        payload["timeout_seconds"] = float(args.call_timeout)
+        if args.wait_busy is not None:
+            payload["busy_wait_seconds"] = float(args.wait_busy)
+    elif args.command == "wait":
+        payload["action"] = "ipc_wait"
+        payload["job_ids"] = list(args.job_ids)
+        payload["timeout_seconds"] = float(args.call_timeout)
+    elif args.command == "jobs":
+        payload["action"] = "ipc_jobs"
+        if args.job_id:
+            payload["job_id"] = args.job_id.strip()
+        payload["limit"] = int(args.limit)
     return payload
 
 
@@ -329,6 +400,65 @@ def _format_human_output(command: str, subcmd: Optional[str], resp: Dict[str, An
             f"schedule={t.get('schedule')} enabled={t.get('enabled')}"
         )
 
+    if command == "ask":
+        res = resp.get("result") or {}
+        header = (
+            f"Reply from '{res.get('target_project')}' "
+            f"(status={res.get('status')}, {res.get('duration_seconds', 0)}s, trace={str(res.get('trace_id', ''))[:8]}):"
+        )
+        body = (res.get("response_content") or "").strip()
+        return f"{header}\n{body}" if body else header
+
+    if command == "dispatch":
+        job = resp.get("job") or {}
+        return (
+            f"Dispatched job_id={job.get('job_id')} "
+            f"[{job.get('source_project')} -> {job.get('target_project')}, mode={job.get('mode')}, "
+            f"status={job.get('status')}, trace={str(job.get('trace_id', ''))[:8]}]"
+        )
+
+    if command == "wait":
+        jobs = resp.get("jobs") or []
+        all_done = resp.get("all_done", False)
+        lines = [f"IPC wait result (all_done={all_done}, count={len(jobs)}):"]
+        for j in jobs:
+            status = j.get("status")
+            tgt = j.get("target_project")
+            jid = j.get("job_id")
+            if status == "completed":
+                res = j.get("result") or {}
+                dur = res.get("duration_seconds", 0)
+                body = (res.get("response_content") or "").strip()
+                lines.append(f"  - [{jid}] {tgt}: completed ({dur}s)\n    {body}")
+            elif status == "error":
+                code = j.get("blocked_reason") or "ERROR"
+                lines.append(f"  - [{jid}] {tgt}: error ({code}) :: {j.get('error')}")
+            else:
+                lines.append(f"  - [{jid}] {tgt}: {status}")
+        return "\n".join(lines)
+
+    if command == "jobs":
+        rl = resp.get("rate_limits") or {}
+        rl_line = (
+            f"Rate limits: global={rl.get('global_last_hour', 0)}/{rl.get('global_limit_per_hour', 30)}/hr | "
+            f"pair={rl.get('pair_limit_per_window', 4)}/{rl.get('pair_window_seconds', 600)}s | "
+            f"trace_cap={rl.get('max_calls_per_trace', 12)}"
+        )
+        if resp.get("job"):
+            j = resp["job"]
+            return (
+                f"Job {j.get('job_id')}: {j.get('source_project')} -> {j.get('target_project')} "
+                f"[{j.get('status')} | mode={j.get('mode')}]\n{rl_line}"
+            )
+        jobs = resp.get("jobs") or []
+        lines = [rl_line, f"Jobs ({len(jobs)}):"]
+        for j in jobs:
+            lines.append(
+                f"  - {j.get('job_id')} [{j.get('status')}] {j.get('source_project')} -> {j.get('target_project')} "
+                f"({j.get('mode')}) :: {(j.get('message') or '')[:80]}"
+            )
+        return "\n".join(lines)
+
     return json.dumps(resp, ensure_ascii=False)
 
 
@@ -338,8 +468,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     payload = _build_request_payload(args)
 
+    eff_timeout = float(args.timeout)
+    if args.command in ("ask", "wait"):
+        eff_timeout = max(eff_timeout, float(getattr(args, "call_timeout", 300.0)) + 30.0)
+
     try:
-        resp = send_bus_request(args.socket, payload, timeout=args.timeout)
+        resp = send_bus_request(args.socket, payload, timeout=eff_timeout)
     except (FileNotFoundError, ConnectionRefusedError, TimeoutError, OSError) as e:
         err_obj = {
             "ok": False,

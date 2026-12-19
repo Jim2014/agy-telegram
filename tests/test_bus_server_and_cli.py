@@ -211,3 +211,100 @@ async def test_bus_host_action_reflects_lan_and_tailscale_switches(tmp_path: Pat
             assert "tailscale" in formatted and "100.88.77.66" in formatted
         finally:
             await server.stop()
+
+
+@pytest.mark.asyncio
+async def test_bus_ipc_ask_dispatch_wait_jobs_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from gateway.agy_bridge import AgyBridge, AgyEvent
+    from gateway.bot import AgyTelegramBot
+    from gateway.bus_cli import _build_parser, _build_request_payload, _format_human_output
+    from gateway.config import Config
+
+    cfg = Config(
+        bot_token="123456:TESTTOKEN",
+        allowed_chat_ids={100},
+        sessions_file=str(tmp_path / "sessions.json"),
+        control_plane_db=str(tmp_path / "cp.db"),
+        schedules_file=str(tmp_path / "sched.json"),
+        traces_file=str(tmp_path / "traces.jsonl"),
+        log_file=str(tmp_path / "gw.log"),
+        error_log_file=str(tmp_path / "err.log"),
+        gemini_fallback_file=str(tmp_path / "fallback.json"),
+    )
+    bot = AgyTelegramBot(cfg)
+    admin_dir = tmp_path / "admin"
+    target_dir = tmp_path / "ReadX"
+    admin_dir.mkdir()
+    target_dir.mkdir()
+    bot.core.create_project(100, "admin", str(admin_dir))
+    bot.core.create_project(100, "ReadX", str(target_dir))
+
+    async def fake_stream(self, prompt, **kwargs):
+        yield AgyEvent(type="init", conversation_id="conv-readx")
+        yield AgyEvent(type="result", response="ReadX scripts ready", duration_seconds=0.1)
+
+    monkeypatch.setattr(AgyBridge, "run_streaming", fake_stream)
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="agyipc_") as sock_dir:
+        sock_path = Path(sock_dir) / "bus.sock"
+        server = BusServer(sock_path, bot.control_plane, bot.scheduler, gateway_core=bot.core)
+        await server.start()
+        try:
+            # 1. Sync ask
+            ask_resp = await asyncio.to_thread(
+                send_bus_request,
+                str(sock_path),
+                {"action": "ipc_ask", "project": "admin", "to": "ReadX", "message": "Add scripts"},
+                10.0,
+            )
+            assert ask_resp["ok"] is True
+            assert ask_resp["result"]["response_content"] == "ReadX scripts ready"
+
+            # 2. Async dispatch + wait + jobs
+            disp_resp = await asyncio.to_thread(
+                send_bus_request,
+                str(sock_path),
+                {"action": "ipc_dispatch", "project": "admin", "to": "ReadX", "message": "Verify scripts"},
+                10.0,
+            )
+            assert disp_resp["ok"] is True
+            jid = disp_resp["job"]["job_id"]
+
+            wait_resp = await asyncio.to_thread(
+                send_bus_request,
+                str(sock_path),
+                {"action": "ipc_wait", "project": "admin", "job_ids": [jid], "timeout_seconds": 5.0},
+                10.0,
+            )
+            assert wait_resp["ok"] is True and wait_resp["all_done"] is True
+            assert wait_resp["jobs"][0]["status"] == "completed"
+
+            jobs_resp = await asyncio.to_thread(
+                send_bus_request,
+                str(sock_path),
+                {"action": "ipc_jobs", "project": "admin"},
+                10.0,
+            )
+            assert jobs_resp["ok"] is True
+            assert jobs_resp["rate_limits"]["global_last_hour"] == 2
+            assert len(jobs_resp["jobs"]) == 1
+
+            # 3. CLI parsing & formatting
+            parser = _build_parser()
+            a_args = parser.parse_args(["ask", "--to", "ReadX", "Hello"])
+            assert _build_request_payload(a_args)["action"] == "ipc_ask"
+            assert "ReadX scripts ready" in _format_human_output("ask", None, ask_resp)
+
+            d_args = parser.parse_args(["dispatch", "--to", "ReadX", "Hello"])
+            assert _build_request_payload(d_args)["action"] == "ipc_dispatch"
+            assert jid in _format_human_output("dispatch", None, disp_resp)
+
+            w_args = parser.parse_args(["wait", jid])
+            assert _build_request_payload(w_args)["action"] == "ipc_wait"
+            assert jid in _format_human_output("wait", None, wait_resp)
+
+            j_args = parser.parse_args(["jobs"])
+            assert _build_request_payload(j_args)["action"] == "ipc_jobs"
+            assert "2/30/hr" in _format_human_output("jobs", None, jobs_resp)
+        finally:
+            await server.stop()

@@ -385,3 +385,196 @@ async def test_core_permission_denial_persists_notice_and_retry_turbo_action(
     asst = [m for m in msgs if m["role"] == "assistant"][-1]
     assert "Permission denied" in asst["content"]
     assert any(a.get("action") == "__AGY_RETRY_TURBO__:rx" for a in asst["actions"])
+
+
+@pytest.mark.asyncio
+async def test_core_session_to_session_ipc_reuses_conv_keeps_active_and_skips_voice(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bot = _make_bot(tmp_path)
+    admin_dir = tmp_path / "admin"
+    learner_dir = tmp_path / "learner"
+    admin_dir.mkdir()
+    learner_dir.mkdir()
+    bot.core.create_project(100, "admin", str(admin_dir))
+    bot.core.create_project(100, "learner", str(learner_dir))
+    bot.session_manager.open_project(100, "learner")
+    bot.session_manager.set_conversation_id(100, "conv-learner-existing", project_name="learner")
+    bot.session_manager.open_project(100, "admin")
+
+    seen_calls = []
+
+    async def fake_stream(self, prompt, conversation_id=None, **kwargs):
+        seen_calls.append({"dir": str(self.default_working_dir), "conv": conversation_id, "prompt": prompt})
+        yield AgyEvent(type="init", conversation_id="conv-learner-existing")
+        yield AgyEvent(
+            type="result",
+            response='Added start.sh and stop.sh.\n[AGY_VOICE lang="en"]Ignored voice.[END_AGY_VOICE]',
+            duration_seconds=0.3,
+        )
+
+    monkeypatch.setattr(
+        "gateway.core.resolve_gateway_network_info",
+        lambda *args, **kwargs: {"mode": "lan", "host": "127.0.0.1", "lan_ip": "127.0.0.1", "tailscale_ip": ""},
+    )
+    monkeypatch.setattr(AgyBridge, "run_streaming", fake_stream)
+
+    res = await bot.core.dispatch_project_message(
+        source_project="admin",
+        target_project="learner",
+        message="Please add start.sh and stop.sh",
+        chat_id=100,
+        mode="session",
+    )
+    assert res.status == "SUCCESS"
+    assert res.response_content == "Added start.sh and stop.sh."
+    assert len(seen_calls) == 1
+    assert seen_calls[0]["conv"] == "conv-learner-existing"
+    assert "do NOT send a reverse" in seen_calls[0]["prompt"]
+    # Caller's active project must NOT be hijacked
+    assert bot.session_manager.get_session(100).active_project == "admin"
+    # Target project chat history visibly records clean prompt with source="ipc:admin" and empty voice
+    learner_msgs = bot.control_plane.list_messages(project="learner", limit=10)
+    user_m = [m for m in learner_msgs if m["role"] == "user"][-1]
+    asst_m = [m for m in learner_msgs if m["role"] == "assistant"][-1]
+    assert user_m["source"] == "ipc:admin"
+    assert user_m["content"] == "Please add start.sh and stop.sh"
+    assert asst_m["source"] == "ipc:admin"
+    assert asst_m["voice"] == {}
+
+
+@pytest.mark.asyncio
+async def test_core_ipc_reverse_reply_blocked_and_busy_queue_waits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bot = _make_bot(tmp_path)
+    admin_dir = tmp_path / "admin"
+    learner_dir = tmp_path / "learner"
+    admin_dir.mkdir()
+    learner_dir.mkdir()
+    bot.core.create_project(100, "admin", str(admin_dir))
+    bot.core.create_project(100, "learner", str(learner_dir))
+
+    # 1. Reverse IPC while learner is answering admin is blocked immediately
+    bot.core.set_active_project_context(
+        "learner",
+        {"trace_id": "tr-rev-1", "span_id": "sp-1", "visited": ("admin", "learner"), "hop": 1, "caller": "admin", "chat_id": 100},
+    )
+    rev_res = await bot.core.dispatch_project_message(
+        source_project="learner",
+        target_project="admin",
+        message="Confirming done",
+        chat_id=100,
+    )
+    bot.core.clear_active_project_context("learner", "tr-rev-1")
+    assert rev_res.status == "ERROR"
+    assert rev_res.blocked_reason == "CYCLE_DETECTED"
+    assert "automatically returned" in rev_res.error_message
+
+    # 2. Busy queue waits until current turn completes, and respects timeout
+    in_first = asyncio.Event()
+    release_first = asyncio.Event()
+
+    async def gated_stream(self, prompt, **kwargs):
+        if "First task" in prompt:
+            yield AgyEvent(type="init", conversation_id="conv-l1")
+            in_first.set()
+            await release_first.wait()
+            yield AgyEvent(type="result", response="First done", duration_seconds=0.1)
+        else:
+            yield AgyEvent(type="init", conversation_id="conv-l1")
+            yield AgyEvent(type="result", response="Queued done", duration_seconds=0.1)
+
+    monkeypatch.setattr(
+        "gateway.core.resolve_gateway_network_info",
+        lambda *args, **kwargs: {"mode": "lan", "host": "127.0.0.1", "lan_ip": "127.0.0.1", "tailscale_ip": ""},
+    )
+    monkeypatch.setattr(AgyBridge, "run_streaming", gated_stream)
+
+    _q1, task1 = bot.core.start_background_turn(100, "learner", "First task", source="web")
+    await asyncio.wait_for(in_first.wait(), timeout=2.0)
+
+    # Very short wait times out cleanly with TARGET_BUSY
+    busy_timeout_res = await bot.core.dispatch_project_message(
+        source_project="admin",
+        target_project="learner",
+        message="Second task timeout",
+        chat_id=100,
+        busy_wait_seconds=0.05,
+    )
+    assert busy_timeout_res.status == "ERROR"
+    assert busy_timeout_res.blocked_reason == "TARGET_BUSY"
+
+    # Adequate wait completes right after first turn finishes
+    async def _release_soon():
+        await asyncio.sleep(0.1)
+        release_first.set()
+
+    rel_task = asyncio.create_task(_release_soon())
+    queued_res = await bot.core.dispatch_project_message(
+        source_project="admin",
+        target_project="learner",
+        message="Second task wait",
+        chat_id=100,
+        busy_wait_seconds=5.0,
+    )
+    await asyncio.gather(task1, rel_task)
+    assert queued_res.status == "SUCCESS"
+    assert queued_res.response_content == "Queued done"
+
+
+@pytest.mark.asyncio
+async def test_core_parallel_ipc_jobs_fanout_and_web_turn_executes_agy_ipc(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bot = _make_bot(tmp_path)
+    for name in ("admin", "p1", "p2"):
+        d = tmp_path / name
+        d.mkdir()
+        bot.core.create_project(100, name, str(d))
+    bot.session_manager.open_project(100, "admin")
+
+    started = {"p1": asyncio.Event(), "p2": asyncio.Event()}
+    release_all = asyncio.Event()
+
+    async def mesh_stream(self, prompt, **kwargs):
+        proj = Path(str(self.default_working_dir)).name
+        yield AgyEvent(type="init", conversation_id=f"conv-{proj}")
+        if proj in ("p1", "p2") and "Batch script" in prompt:
+            started[proj].set()
+            await release_all.wait()
+            yield AgyEvent(type="result", response=f"{proj} scripts added", duration_seconds=0.1)
+        elif proj == "admin" and "Delegate to p1" in prompt:
+            yield AgyEvent(type="result", response='Sending now.\n[AGY_IPC to="p1"]Quick check[END_AGY_IPC]', duration_seconds=0.1)
+        elif proj == "admin" and "[AGY_INCOMING" in prompt:
+            yield AgyEvent(type="result", response="Admin summary: p1 confirmed OK.", duration_seconds=0.1)
+        else:
+            yield AgyEvent(type="result", response=f"{proj} OK", duration_seconds=0.1)
+
+    monkeypatch.setattr(
+        "gateway.core.resolve_gateway_network_info",
+        lambda *args, **kwargs: {"mode": "lan", "host": "127.0.0.1", "lan_ip": "127.0.0.1", "tailscale_ip": ""},
+    )
+    monkeypatch.setattr(AgyBridge, "run_streaming", mesh_stream)
+
+    # 1. Parallel async fan-out jobs
+    j1 = bot.core.start_ipc_job("admin", "p1", "Batch script", chat_id=100, trace_id="tr-batch-1")
+    j2 = bot.core.start_ipc_job("admin", "p2", "Batch script", chat_id=100, trace_id="tr-batch-1")
+    assert j1["ok"] is True and j2["ok"] is True
+    await asyncio.wait_for(asyncio.gather(started["p1"].wait(), started["p2"].wait()), timeout=2.0)
+    release_all.set()
+
+    waited = await bot.core.wait_ipc_jobs([j1["job"]["job_id"], j2["job"]["job_id"]], timeout_seconds=5.0)
+    assert waited["ok"] is True and waited["all_done"] is True
+    assert {j["result"]["response_content"] for j in waited["jobs"]} == {"p1 scripts added", "p2 scripts added"}
+
+    # 2. Web UI streaming turn executes [AGY_IPC] (no longer silently dropped!)
+    events = []
+    async for ev in bot.core.run_streaming_turn(100, "admin", "Delegate to p1", source="web"):
+        events.append(ev)
+    done_ev = [e for e in events if e.get("type") == "done"][-1]
+    assert "Admin summary: p1 confirmed OK." in done_ev["text"]
+    assert any(e.get("type") == "status" and "p1" in e.get("text", "") for e in events)

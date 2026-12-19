@@ -47,6 +47,7 @@ class BusServer:
         default_rate_limit: int = 20,
         public_host: str = "",
         bind_host: str = "",
+        gateway_core: Optional[Any] = None,
     ) -> None:
         self.socket_path = Path(socket_path)
         self.control_plane = control_plane
@@ -59,6 +60,7 @@ class BusServer:
         self.public_host = public_host
         self.bind_host = bind_host
         self.default_rate_limit = max(1, int(default_rate_limit))
+        self.gateway_core = gateway_core
         self._server: Optional[asyncio.AbstractServer] = None
         self.is_running = False
 
@@ -261,7 +263,91 @@ class BusServer:
         if action in ("schedule_pause", "schedule_resume", "schedule_delete"):
             return self._handle_schedule_mutate(proj, action, req)
 
+        if action == "ipc_ask":
+            return await self._handle_ipc_ask(proj, req)
+
+        if action == "ipc_dispatch":
+            return self._handle_ipc_dispatch(proj, req)
+
+        if action == "ipc_wait":
+            return await self._handle_ipc_wait(req)
+
+        if action == "ipc_jobs":
+            return self._handle_ipc_jobs(proj, req)
+
         return {"ok": False, "error": f"Unknown action '{action}'."}
+
+    async def _handle_ipc_ask(self, proj: Dict[str, Any], req: Dict[str, Any]) -> Dict[str, Any]:
+        if self.gateway_core is None:
+            return {"ok": False, "error": "Session-to-session IPC is unavailable (gateway_core not attached)."}
+        target = str(req.get("to") or "").strip()
+        message = str(req.get("message") or "").strip()
+        mode = str(req.get("mode") or "session").strip().lower()
+        if not target or not message:
+            return {"ok": False, "error": "Both 'to' and 'message' are required for ipc_ask."}
+        timeout_val = req.get("timeout_seconds")
+        busy_wait_val = req.get("busy_wait_seconds")
+        res = await self.gateway_core.dispatch_project_message(
+            source_project=proj["name"],
+            target_project=target,
+            message=message,
+            mode=mode,
+            timeout_seconds=float(timeout_val) if timeout_val is not None else None,
+            busy_wait_seconds=float(busy_wait_val) if busy_wait_val is not None else None,
+        )
+        return {
+            "ok": res.status == "SUCCESS",
+            "blocked": bool(res.blocked_reason),
+            "code": res.blocked_reason,
+            "error": res.error_message,
+            "result": self.gateway_core._ipc_result_to_dict(res),
+        }
+
+    def _handle_ipc_dispatch(self, proj: Dict[str, Any], req: Dict[str, Any]) -> Dict[str, Any]:
+        if self.gateway_core is None:
+            return {"ok": False, "error": "Session-to-session IPC is unavailable (gateway_core not attached)."}
+        target = str(req.get("to") or "").strip()
+        message = str(req.get("message") or "").strip()
+        mode = str(req.get("mode") or "session").strip().lower()
+        if not target or not message:
+            return {"ok": False, "error": "Both 'to' and 'message' are required for ipc_dispatch."}
+        timeout_val = req.get("timeout_seconds")
+        busy_wait_val = req.get("busy_wait_seconds")
+        return self.gateway_core.start_ipc_job(
+            source_project=proj["name"],
+            target_project=target,
+            message=message,
+            mode=mode,
+            timeout_seconds=float(timeout_val) if timeout_val is not None else None,
+            busy_wait_seconds=float(busy_wait_val) if busy_wait_val is not None else None,
+        )
+
+    async def _handle_ipc_wait(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        if self.gateway_core is None:
+            return {"ok": False, "error": "Session-to-session IPC is unavailable (gateway_core not attached)."}
+        job_ids = req.get("job_ids") or []
+        if not isinstance(job_ids, list) or not job_ids:
+            return {"ok": False, "error": "'job_ids' must be a non-empty list."}
+        timeout_val = float(req.get("timeout_seconds") or 300.0)
+        return await self.gateway_core.wait_ipc_jobs(job_ids, timeout_seconds=timeout_val)
+
+    def _handle_ipc_jobs(self, proj: Dict[str, Any], req: Dict[str, Any]) -> Dict[str, Any]:
+        if self.gateway_core is None:
+            return {"ok": False, "error": "Session-to-session IPC is unavailable (gateway_core not attached)."}
+        job_id = str(req.get("job_id") or "").strip()
+        if job_id:
+            job = self.gateway_core.get_ipc_job(job_id)
+            if job is None:
+                return {"ok": False, "error": f"Unknown IPC job ID '{job_id}'."}
+            return {"ok": True, "job": job, "rate_limits": self.gateway_core.ipc_rate_limiter.get_status()}
+        limit = int(req.get("limit") or 20)
+        jobs = self.gateway_core.list_ipc_jobs(limit=limit)
+        return {
+            "ok": True,
+            "project": proj["name"],
+            "jobs": jobs,
+            "rate_limits": self.gateway_core.ipc_rate_limiter.get_status(),
+        }
 
     async def _handle_notify(self, proj: Dict[str, Any], req: Dict[str, Any]) -> Dict[str, Any]:
         pname = proj["name"]

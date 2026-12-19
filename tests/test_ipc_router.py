@@ -266,3 +266,70 @@ def test_validate_ipc_call_server_side_hop_and_trace_rotation(tmp_path):
     backup = tmp_path / "traces.jsonl.1"
     assert tf.is_file()
     assert backup.is_file()
+
+
+def test_extract_ipc_mode_and_direct_envelope():
+    raw = '[AGY_IPC to="learner" mode="session"]Add start.sh[END_AGY_IPC]'
+    clean, calls = extract_ipc_calls(raw, default_source="admin")
+    assert clean == ""
+    assert len(calls) == 1
+    assert calls[0].mode == "session"
+
+    raw_eph = '[AGY_IPC to="news" mode="ephemeral"]Quick summary[END_AGY_IPC]'
+    _, eph_calls = extract_ipc_calls(raw_eph, default_source="admin")
+    assert eph_calls[0].mode == "ephemeral"
+
+    direct_env = format_incoming_envelope(
+        source="admin",
+        target="learner",
+        body="Add start.sh and stop.sh",
+        hop_count=1,
+        trace_id="tr_direct_1",
+        visited_projects=("admin", "learner"),
+        reply_mode="direct",
+    )
+    assert "do NOT send a reverse" in direct_env
+    assert "do NOT emit [AGY_VOICE]" in direct_env
+    assert "Add start.sh and stop.sh" in direct_env
+
+
+def test_ipc_rate_limiter_pair_symmetry_fanout_trace_and_global_caps():
+    from gateway.ipc_router import IPCRateLimiter
+
+    rl = IPCRateLimiter(
+        max_calls_per_trace=6,
+        pair_limit_per_window=2,
+        pair_window_seconds=600,
+        global_limit_per_hour=5,
+    )
+    # Pair symmetry: admin->learner and learner->admin share the same pair bucket
+    assert rl.check_and_record("admin", "learner", trace_id="t1", now=1000.0) is None
+    assert rl.check_and_record("learner", "admin", trace_id="t1", now=1010.0) is None
+    blocked_pair = rl.check_and_record("admin", "learner", trace_id="t1", now=1020.0)
+    assert blocked_pair is not None and blocked_pair[0] == "RATE_LIMITED"
+
+    # Fan-out to distinct target projects under the same trace is allowed
+    assert rl.check_and_record("admin", "ReadX", trace_id="t1", now=1021.0) is None
+    assert rl.check_and_record("admin", "TodoX", trace_id="t1", now=1022.0) is None
+    assert rl.check_and_record("admin", "news", trace_id="t1", now=1023.0) is None
+
+    # Global hourly cap of 5 reached (2 + 3 = 5)
+    blocked_global = rl.check_and_record("admin", "jobx", trace_id="t1", now=1024.0)
+    assert blocked_global is not None and blocked_global[0] == "GLOBAL_RATE_LIMITED"
+
+    # After 10m window expires, pair bucket clears while global hourly bucket still counts within 1h
+    rl2 = IPCRateLimiter(max_calls_per_trace=2, pair_limit_per_window=4, pair_window_seconds=600, global_limit_per_hour=30)
+    assert rl2.check_and_record("admin", "a", trace_id="tr_cap", now=2000.0) is None
+    assert rl2.check_and_record("admin", "b", trace_id="tr_cap", now=2001.0) is None
+    blocked_trace = rl2.check_and_record("admin", "c", trace_id="tr_cap", now=2002.0)
+    assert blocked_trace is not None and blocked_trace[0] == "TRACE_LIMIT_EXCEEDED"
+
+    # Pair window expiry resets pair count
+    rl3 = IPCRateLimiter(max_calls_per_trace=12, pair_limit_per_window=2, pair_window_seconds=600, global_limit_per_hour=30)
+    assert rl3.check_and_record("admin", "learner", trace_id="ta", now=1000.0) is None
+    assert rl3.check_and_record("admin", "learner", trace_id="ta", now=1100.0) is None
+    assert rl3.check_and_record("admin", "learner", trace_id="ta", now=1200.0)[0] == "RATE_LIMITED"
+    assert rl3.check_and_record("admin", "learner", trace_id="ta", now=1601.0) is None
+    status = rl3.get_status(now=1602.0)
+    assert status["global_last_hour"] == 3
+    assert status["pairs"] == {"admin<->learner": 2}

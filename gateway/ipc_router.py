@@ -22,6 +22,10 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from gateway.message_formatter import markdown_to_telegram_html
 
 DEFAULT_MAX_HOPS = 3
+DEFAULT_MAX_CALLS_PER_TRACE = 12
+DEFAULT_PAIR_LIMIT_PER_WINDOW = 4
+DEFAULT_PAIR_WINDOW_SECONDS = 600
+DEFAULT_GLOBAL_LIMIT_PER_HOUR = 30
 DEFAULT_LOG_MAX_BYTES = 5 * 1024 * 1024  # 5 MB rotation threshold
 
 
@@ -56,6 +60,7 @@ class IPCCall:
     raw_block: str = ""
     trace_id: str = ""
     visited_projects: Tuple[str, ...] = ()
+    mode: str = ""  # "" | "session" | "ephemeral"
 
 
 @dataclass
@@ -109,6 +114,8 @@ def extract_ipc_calls(
         trace_val = trace_m.group(1).strip() if trace_m else default_trace_id
         path_m = re.search(r'(?:^|\s)path=["\']([^"\']+)["\']', attrs_str, re.IGNORECASE)
         visited = tuple(p.strip() for p in path_m.group(1).split("->") if p.strip()) if path_m else base_visited
+        mode_m = re.search(r'(?:^|\s)mode=["\']?(session|ephemeral)["\']?', attrs_str, re.IGNORECASE)
+        mode_val = mode_m.group(1).lower() if mode_m else ""
         body = match.group(2).strip()
 
         calls.append(
@@ -120,6 +127,7 @@ def extract_ipc_calls(
                 raw_block=match.group(0),
                 trace_id=trace_val,
                 visited_projects=visited,
+                mode=mode_val,
             )
         )
         return ""
@@ -166,6 +174,130 @@ def validate_ipc_call(
     return None
 
 
+class IPCRateLimiter:
+    """Sliding-window rate limiter preventing cross-project ping-pong and runaway loops.
+
+    Tracks three independent guardrails:
+    1. Per-trace total call cap (allows fan-out across many projects for a single user prompt).
+    2. Unordered project-pair limit per sliding window (stops A <-> B ping-pong while allowing A -> B, A -> C, ...).
+    3. Global hourly safety fuse across the whole gateway.
+    """
+
+    def __init__(
+        self,
+        max_calls_per_trace: int = DEFAULT_MAX_CALLS_PER_TRACE,
+        pair_limit_per_window: int = DEFAULT_PAIR_LIMIT_PER_WINDOW,
+        pair_window_seconds: int = DEFAULT_PAIR_WINDOW_SECONDS,
+        global_limit_per_hour: int = DEFAULT_GLOBAL_LIMIT_PER_HOUR,
+    ) -> None:
+        self.max_calls_per_trace = max(1, int(max_calls_per_trace))
+        self.pair_limit_per_window = max(1, int(pair_limit_per_window))
+        self.pair_window_seconds = max(60, int(pair_window_seconds))
+        self.global_limit_per_hour = max(1, int(global_limit_per_hour))
+        self._pair_events: Dict[Tuple[str, str], List[float]] = {}
+        self._global_events: List[float] = []
+        self._trace_events: Dict[str, List[float]] = {}
+
+    @staticmethod
+    def _pair_key(source: str, target: str) -> Tuple[str, str]:
+        a, b = sorted((str(source or "").strip(), str(target or "").strip()))
+        return (a, b)
+
+    def _prune(self, now: float) -> None:
+        pair_cutoff = now - self.pair_window_seconds
+        hour_cutoff = now - 3600.0
+
+        self._global_events = [ts for ts in self._global_events if ts > hour_cutoff]
+
+        empty_pairs: List[Tuple[str, str]] = []
+        for pk, events in self._pair_events.items():
+            kept = [ts for ts in events if ts > pair_cutoff]
+            if kept:
+                self._pair_events[pk] = kept
+            else:
+                empty_pairs.append(pk)
+        for pk in empty_pairs:
+            self._pair_events.pop(pk, None)
+
+        empty_traces: List[str] = []
+        for tid, events in self._trace_events.items():
+            kept = [ts for ts in events if ts > hour_cutoff]
+            if kept:
+                self._trace_events[tid] = kept
+            else:
+                empty_traces.append(tid)
+        for tid in empty_traces:
+            self._trace_events.pop(tid, None)
+
+    def check_and_record(
+        self,
+        source: str,
+        target: str,
+        trace_id: str = "",
+        now: Optional[float] = None,
+    ) -> Optional[Tuple[str, str]]:
+        """Validate limits and record this IPC event if allowed.
+
+        Returns (reason_code, message) when blocked, or None when permitted.
+        """
+        ts_now = time.time() if now is None else float(now)
+        self._prune(ts_now)
+
+        tid = str(trace_id or "").strip()
+        if tid:
+            t_events = self._trace_events.get(tid, [])
+            if len(t_events) >= self.max_calls_per_trace:
+                return (
+                    "TRACE_LIMIT_EXCEEDED",
+                    f"IPC trace call limit exceeded ({len(t_events)}/{self.max_calls_per_trace} calls for trace {tid[:8]}).",
+                )
+
+        pk = self._pair_key(source, target)
+        p_events = self._pair_events.get(pk, [])
+        if len(p_events) >= self.pair_limit_per_window:
+            oldest = min(p_events)
+            retry_after = max(1, int((oldest + self.pair_window_seconds) - ts_now))
+            return (
+                "RATE_LIMITED",
+                (
+                    f"IPC pair rate limit reached for {pk[0]} <-> {pk[1]} "
+                    f"({len(p_events)}/{self.pair_limit_per_window} per {self.pair_window_seconds}s). "
+                    f"Retry after ~{retry_after}s."
+                ),
+            )
+
+        if len(self._global_events) >= self.global_limit_per_hour:
+            oldest = min(self._global_events)
+            retry_after = max(1, int((oldest + 3600.0) - ts_now))
+            return (
+                "GLOBAL_RATE_LIMITED",
+                (
+                    f"Global IPC hourly limit reached ({len(self._global_events)}/{self.global_limit_per_hour} per hour). "
+                    f"Retry after ~{retry_after}s."
+                ),
+            )
+
+        self._global_events.append(ts_now)
+        self._pair_events.setdefault(pk, []).append(ts_now)
+        if tid:
+            self._trace_events.setdefault(tid, []).append(ts_now)
+        return None
+
+    def get_status(self, now: Optional[float] = None) -> Dict[str, Any]:
+        """Return a snapshot of active IPC rate-limit counters and thresholds."""
+        ts_now = time.time() if now is None else float(now)
+        self._prune(ts_now)
+        return {
+            "global_last_hour": len(self._global_events),
+            "global_limit_per_hour": self.global_limit_per_hour,
+            "pair_window_seconds": self.pair_window_seconds,
+            "pair_limit_per_window": self.pair_limit_per_window,
+            "max_calls_per_trace": self.max_calls_per_trace,
+            "pairs": {f"{a}<->{b}": len(events) for (a, b), events in sorted(self._pair_events.items())},
+            "active_traces": len(self._trace_events),
+        }
+
+
 def format_incoming_envelope(
     source: str,
     target: str,
@@ -174,6 +306,7 @@ def format_incoming_envelope(
     hop_count: int = 1,
     trace_id: Optional[str] = None,
     visited_projects: Optional[Iterable[str]] = None,
+    reply_mode: str = "legacy",
 ) -> str:
     """Wrap task instructions in a standardized AGY_INCOMING metadata envelope."""
     if not time_str:
@@ -187,12 +320,24 @@ def format_incoming_envelope(
         if chain:
             extra_attrs += f' path="{chain}"'
 
+    if reply_mode == "direct":
+        directive = (
+            f'(System Directive: This is a direct cross-project request from [{source}] into your session. '
+            f'Execute the requested task in your workspace and answer directly in plain text. '
+            f'Your reply will be returned automatically to [{source}] — do NOT send a reverse agy-bus ask/dispatch '
+            f'or [AGY_IPC] back to [{source}], and do NOT emit [AGY_VOICE].)'
+        )
+    else:
+        directive = (
+            f'(System Directive: This is an automated cross-project collaboration request from [{source}]. '
+            f'Please execute the requested task in your workspace, and reply with [AGY_IPC to="{source}"]...[END_AGY_IPC].)'
+        )
+
     envelope = (
         f'[AGY_INCOMING from="{source}" to="{target}" time="{time_str}" hop="{hop_count}"{extra_attrs}]\n'
         f"{body.strip()}\n"
         f"[END_AGY_INCOMING]\n\n"
-        f'(System Directive: This is an automated cross-project collaboration request from [{source}]. '
-        f'Please execute the requested task in your workspace, and reply with [AGY_IPC to="{source}"]...[END_AGY_IPC].)'
+        f"{directive}"
     )
     return envelope
 
@@ -360,10 +505,18 @@ if __name__ == "__main__":
     import tempfile
 
     tid = generate_trace_id()
-    _, parsed = extract_ipc_calls('[AGY_IPC to="learner" hop="1"]Check tests[END_AGY_IPC]', default_source="admin", default_trace_id=tid)
-    assert len(parsed) == 1 and validate_ipc_call(parsed[0]) is None
+    _, parsed = extract_ipc_calls('[AGY_IPC to="learner" hop="1" mode="session"]Check tests[END_AGY_IPC]', default_source="admin", default_trace_id=tid)
+    assert len(parsed) == 1 and parsed[0].mode == "session" and validate_ipc_call(parsed[0]) is None
+    direct_env = format_incoming_envelope("admin", "learner", "Add scripts", reply_mode="direct")
+    assert "do NOT send a reverse" in direct_env and "[AGY_IPC" in direct_env
     assert validate_ipc_call(IPCCall(target_project="admin", content="loop", source_project="admin"))[0] == "CYCLE_DETECTED"
     assert validate_ipc_call(IPCCall(target_project="news", content="deep", source_project="admin", hop_count=4), max_hops=3)[0] == "MAX_HOPS_EXCEEDED"
+    rl = IPCRateLimiter(max_calls_per_trace=3, pair_limit_per_window=2, pair_window_seconds=600, global_limit_per_hour=5)
+    assert rl.check_and_record("admin", "learner", trace_id="t1", now=1000.0) is None
+    assert rl.check_and_record("learner", "admin", trace_id="t1", now=1005.0) is None
+    assert rl.check_and_record("admin", "learner", trace_id="t1", now=1010.0)[0] == "RATE_LIMITED"
+    assert rl.check_and_record("admin", "news", trace_id="t1", now=1012.0) is None
+    assert rl.check_and_record("admin", "todox", trace_id="t1", now=1013.0)[0] == "TRACE_LIMIT_EXCEEDED"
     with tempfile.TemporaryDirectory() as tmpd:
         tf = Path(tmpd) / "traces.jsonl"
         span = log_trace_span(trace_id=tid, span_id=generate_span_id(), operation="self_test", status="SUCCESS", duration_ms=12.3, trace_file=tf)

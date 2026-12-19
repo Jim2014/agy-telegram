@@ -210,3 +210,34 @@ def test_web_ui_config_defaults_and_overrides(tmp_path):
     assert cfg.web_ui_token_file == "runtime/custom_web_tok.txt"
     assert cfg.telegram_sync_web_turns == "full"
 
+
+def test_ipc_guardrail_config_defaults_and_overrides(tmp_path):
+    default_cfg = Config()
+    assert default_cfg.ipc_max_hops == 3
+    assert default_cfg.ipc_max_calls_per_trace == 12
+    assert default_cfg.ipc_pair_limit_per_window == 4
+    assert default_cfg.ipc_pair_window_seconds == 600
+    assert default_cfg.ipc_global_limit_per_hour == 30
+    assert default_cfg.ipc_busy_wait_seconds == 120
+    assert default_cfg.ipc_timeout_seconds == 300
+
+    env_file = tmp_path / ".ipc.env"
+    env_file.write_text(
+        "BOT_TOKEN=123456789:ABCdefGHIjklMNOpqrsTUVwxyz\n"
+        "IPC_MAX_HOPS=4\n"
+        "IPC_MAX_CALLS_PER_TRACE=20\n"
+        "IPC_PAIR_LIMIT_PER_10MIN=6\n"
+        "IPC_PAIR_WINDOW_SECONDS=300\n"
+        "IPC_GLOBAL_LIMIT_PER_HOUR=60\n"
+        "IPC_BUSY_WAIT_SECONDS=45\n"
+        "IPC_TIMEOUT_SECONDS=180\n"
+    )
+    cfg = Config.load(env_path=env_file)
+    assert cfg.ipc_max_hops == 4
+    assert cfg.ipc_max_calls_per_trace == 20
+    assert cfg.ipc_pair_limit_per_window == 6
+    assert cfg.ipc_pair_window_seconds == 300
+    assert cfg.ipc_global_limit_per_hour == 60
+    assert cfg.ipc_busy_wait_seconds == 45
+    assert cfg.ipc_timeout_seconds == 180
+
