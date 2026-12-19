@@ -2524,6 +2524,54 @@ async def test_bot_agy_file_media_preview_and_dlfile_callback(mock_bot, tmp_path
 
 
 @pytest.mark.asyncio
+async def test_bot_scheduled_task_session_mode_wakes_existing_session(mock_bot, tmp_path, monkeypatch):
+    admin_dir = tmp_path / "admin"
+    other_dir = tmp_path / "other"
+    admin_dir.mkdir()
+    other_dir.mkdir()
+    mock_bot.session_manager.create_project(100, "admin", str(admin_dir))
+    mock_bot.session_manager.set_conversation_id(100, "conv-admin-bot", project_name="admin")
+    mock_bot.session_manager.create_project(100, "other", str(other_dir))
+    mock_bot.session_manager.open_project(100, "other")
+
+    seen_convs = []
+    replies = iter(["HEARTBEAT_OK", "Task #2 is due now."])
+
+    async def fake_stream(self, prompt, conversation_id=None, **kwargs):
+        seen_convs.append(conversation_id)
+        yield AgyEvent(type="init", conversation_id="conv-admin-bot")
+        yield AgyEvent(type="result", status="SUCCESS", response=next(replies), duration_seconds=0.1)
+
+    monkeypatch.setattr(AgyBridge, "run_streaming", fake_stream)
+    monkeypatch.setattr(
+        "gateway.core.resolve_gateway_network_info",
+        lambda *args, **kwargs: {"mode": "lan", "host": "127.0.0.1", "lan_ip": "127.0.0.1", "tailscale_ip": ""},
+    )
+
+    task = mock_bot.scheduler.add_task(
+        chat_id=100,
+        project="admin",
+        schedule="30m",
+        prompt="Check memory.md and task list",
+        kind="heartbeat",
+        mode="session",
+    )
+
+    # 1. HEARTBEAT_OK stays quiet (no Telegram notification)
+    mock_bot.client.send_message.reset_mock()
+    await mock_bot._execute_scheduled_task(task)
+    assert seen_convs == ["conv-admin-bot"]
+    assert mock_bot.session_manager.get_session(100).active_project == "other"
+    mock_bot.client.send_message.assert_not_called()
+
+    # 2. Non-quiet reply delivers Telegram alert from the same session
+    await mock_bot._execute_scheduled_task(task)
+    assert seen_convs == ["conv-admin-bot", "conv-admin-bot"]
+    mock_bot.client.send_message.assert_called_once()
+    assert "Task #2 is due now." in mock_bot.client.send_message.call_args[1]["text"]
+
+
+@pytest.mark.asyncio
 async def test_native_restart_command_and_menu_callback(mock_bot, monkeypatch):
     import subprocess
 

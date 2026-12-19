@@ -196,6 +196,12 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=["cron", "heartbeat"],
         help="Task kind: cron (always reports) or heartbeat (suppresses HEARTBEAT_OK) (default: cron)",
     )
+    sch_add.add_argument(
+        "--mode",
+        default="ephemeral",
+        choices=["ephemeral", "session"],
+        help="Execution mode: ephemeral (isolated worker, default) or session (wake project's active session)",
+    )
 
     sch_pause = sch_sub.add_parser("pause", help="Pause one of this project's scheduled tasks")
     sch_pause.add_argument("task_id", help="Task ID to pause")
@@ -286,6 +292,7 @@ def _build_request_payload(args: argparse.Namespace) -> Dict[str, Any]:
             payload["schedule"] = args.every
             payload["prompt"] = args.prompt
             payload["kind"] = args.kind
+            payload["mode"] = args.mode
         elif args.schedule_cmd == "pause":
             payload["action"] = "schedule_pause"
             payload["task_id"] = args.task_id
@@ -388,7 +395,7 @@ def _format_human_output(command: str, subcmd: Optional[str], resp: Dict[str, An
             for t in tasks:
                 flag = "enabled" if t.get("enabled") else "paused"
                 lines.append(
-                    f"  - {t.get('task_id')} [{t.get('kind')} | {flag}] "
+                    f"  - {t.get('task_id')} [{t.get('kind')} | {t.get('mode', 'ephemeral')} | {flag}] "
                     f"schedule={t.get('schedule')} runs={t.get('run_count', 0)} :: {t.get('prompt')}"
                 )
             return "\n".join(lines)
@@ -397,7 +404,7 @@ def _format_human_output(command: str, subcmd: Optional[str], resp: Dict[str, An
         t = resp.get("task") or {}
         return (
             f"Schedule {subcmd} OK: id={t.get('task_id')} kind={t.get('kind')} "
-            f"schedule={t.get('schedule')} enabled={t.get('enabled')}"
+            f"mode={t.get('mode', 'ephemeral')} schedule={t.get('schedule')} enabled={t.get('enabled')}"
         )
 
     if command == "ask":

@@ -1652,6 +1652,7 @@ class GatewayCore:
         schedule: str,
         prompt: str,
         kind: str = "cron",
+        mode: str = "ephemeral",
         source: str = "system",
     ) -> ScheduledTask:
         """Create a scheduled task and broadcast schedule.updated."""
@@ -1661,6 +1662,7 @@ class GatewayCore:
             schedule=schedule,
             prompt=prompt,
             kind=kind,
+            mode=mode,
         )
         self.event_bus.publish(
             event_type="schedule.updated",

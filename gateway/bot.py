@@ -2753,43 +2753,63 @@ class AgyTelegramBot:
                 "[END_AGY_SCHEDULED]"
             )
 
-        bridge = AgyBridge(
-            agy_bin=self.config.get_resolved_agy_bin(),
-            default_working_dir=target_path,
-            timeout_seconds=self.config.agy_timeout_seconds,
-            system_prompt=None,
-            keep_alive=False,
-        )
-
         trace_id = generate_trace_id()
         span_id = generate_span_id()
         accumulated = ""
         is_error = False
         err_msg = ""
+        exec_mode = "session" if str(getattr(task, "mode", "ephemeral") or "").strip().lower() == "session" else "ephemeral"
 
         try:
-            async for event in bridge.run_ephemeral_worker(
-                prompt=worker_prompt,
-                working_dir=target_path,
-                conversation_id=None,
-                model=effective_model,
-                effort=effective_effort,
-                timeout_seconds=self.config.agy_timeout_seconds,
-                permission_preset=target_perm,
-            ):
-                if event.type in ("text", "text_delta"):
-                    accumulated += (event.text_delta or getattr(event, "content", "") or "")
-                elif event.type in ("result", "done"):
-                    if event.response:
-                        accumulated = event.response
-                    if event.status and str(event.status).upper() in ("ERROR", "FAILED", "FAILURE", "TIMEOUT"):
+            if exec_mode == "session" and getattr(self, "core", None) is not None:
+                async for ev in self.core.run_streaming_turn(
+                    chat_id=task.chat_id,
+                    project=proj_name,
+                    prompt=worker_prompt,
+                    source=f"schedule:{task.task_id}",
+                    switch_active=False,
+                    handle_ipc=True,
+                    skip_voice=True,
+                    trace_id=trace_id,
+                    busy_wait_seconds=float(getattr(self.config, "ipc_busy_wait_seconds", 120)),
+                    display_prompt=task.prompt,
+                ):
+                    ev_type = ev.get("type")
+                    if ev_type == "error":
                         is_error = True
-                        err_msg = event.response or str(event.status)
-                    break
-                elif event.type == "error":
-                    is_error = True
-                    err_msg = event.response or "Scheduled worker error"
-                    break
+                        err_msg = str(ev.get("error") or "Scheduled session turn error")
+                    elif ev_type == "done":
+                        accumulated = str(ev.get("text") or "").strip()
+            else:
+                bridge = AgyBridge(
+                    agy_bin=self.config.get_resolved_agy_bin(),
+                    default_working_dir=target_path,
+                    timeout_seconds=self.config.agy_timeout_seconds,
+                    system_prompt=None,
+                    keep_alive=False,
+                )
+                async for event in bridge.run_ephemeral_worker(
+                    prompt=worker_prompt,
+                    working_dir=target_path,
+                    conversation_id=None,
+                    model=effective_model,
+                    effort=effective_effort,
+                    timeout_seconds=self.config.agy_timeout_seconds,
+                    permission_preset=target_perm,
+                ):
+                    if event.type in ("text", "text_delta"):
+                        accumulated += (event.text_delta or getattr(event, "content", "") or "")
+                    elif event.type in ("result", "done"):
+                        if event.response:
+                            accumulated = event.response
+                        if event.status and str(event.status).upper() in ("ERROR", "FAILED", "FAILURE", "TIMEOUT"):
+                            is_error = True
+                            err_msg = event.response or str(event.status)
+                        break
+                    elif event.type == "error":
+                        is_error = True
+                        err_msg = event.response or "Scheduled worker error"
+                        break
         except Exception as e:
             is_error = True
             err_msg = str(e)
@@ -2816,6 +2836,7 @@ class AgyTelegramBot:
                 "task_id": task.task_id,
                 "schedule": task.schedule,
                 "kind": task.kind,
+                "mode": exec_mode,
                 "quiet_heartbeat": is_quiet,
             },
             trace_file=Path(getattr(self.config, "traces_file", "runtime/traces.jsonl")),

@@ -306,5 +306,29 @@ async def test_bus_ipc_ask_dispatch_wait_jobs_roundtrip(tmp_path: Path, monkeypa
             j_args = parser.parse_args(["jobs"])
             assert _build_request_payload(j_args)["action"] == "ipc_jobs"
             assert "2/30/hr" in _format_human_output("jobs", None, jobs_resp)
+
+            s_args = parser.parse_args(["schedule", "add", "--every", "30m", "--kind", "heartbeat", "--mode", "session", "--prompt", "Wake self"])
+            s_payload = _build_request_payload(s_args)
+            assert s_payload["action"] == "schedule_add" and s_payload["mode"] == "session"
+
+            bad_mode = await server.handle_request({
+                "action": "schedule_add",
+                "project": "admin",
+                "schedule": "30m",
+                "prompt": "Bad mode",
+                "mode": "invalid",
+            })
+            assert bad_mode["ok"] is False
+
+            ok_sess = await server.handle_request({
+                "action": "schedule_add",
+                "project": "admin",
+                "schedule": "30m",
+                "prompt": "Wake self",
+                "kind": "heartbeat",
+                "mode": "session",
+            })
+            assert ok_sess["ok"] is True and ok_sess["task"]["mode"] == "session"
+            assert "mode=session" in _format_human_output("schedule", "add", ok_sess)
         finally:
             await server.stop()

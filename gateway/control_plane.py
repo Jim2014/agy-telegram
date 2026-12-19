@@ -1046,6 +1046,8 @@ def install_project_bus_rule(
         f"- **Cross-Project Session-to-Session IPC:** Use `{cli_command} ask --to <project> \"<msg>\"` for synchronous request-reply into another project's active session, "
         f"or `{cli_command} dispatch --to <project> \"<msg>\"` followed by `{cli_command} wait <job_id...>` for parallel batch fan-out. "
         f"When answering an incoming `[AGY_INCOMING]` request, respond directly in plain text — do NOT send a reverse IPC call back to the caller.\n"
+        f"- **Self-Waking Schedules (`--mode`):** `{cli_command} schedule add` defaults to `--mode ephemeral` (isolated worker, low token cost). "
+        f"Coordinator/bot-style projects (e.g. `admin`) can pass `--mode session` to wake their own active session with memory (pair with `--kind heartbeat` to stay silent on `HEARTBEAT_OK`).\n"
         f"- **Phone-Reachable Service Links:** When starting a local web server or returning a clickable URL for the user's phone, "
         f"bind the server to `0.0.0.0:<port>` (never `127.0.0.1` only), register the port with `{cli_command} service --port <port> --desc \"<short app summary>\"` so it appears in `/web` and the Web UI header, "
         f"run `{cli_command} host --json` (or read `AGY_PUBLIC_HOST` / `AGY_HOST_MODE` if `{cli_command}` is unavailable) to get the gateway's active `lan` or `tailscale` IP, "

@@ -457,6 +457,9 @@ class BusServer:
         kind = str(req.get("kind") or "cron").strip().lower()
         if kind not in ("cron", "heartbeat"):
             return {"ok": False, "error": f"Invalid schedule kind '{kind}'. Must be 'cron' or 'heartbeat'."}
+        mode = str(req.get("mode") or "ephemeral").strip().lower()
+        if mode not in ("ephemeral", "session"):
+            return {"ok": False, "error": f"Invalid schedule mode '{mode}'. Must be 'ephemeral' or 'session'."}
         if not spec or not prompt:
             return {"ok": False, "error": "Both 'schedule' and 'prompt' are required."}
 
@@ -502,6 +505,7 @@ class BusServer:
                 schedule=spec,
                 prompt=prompt,
                 kind=kind,
+                mode=mode,
             )
         except ValueError as e:
             return {"ok": False, "error": str(e)}

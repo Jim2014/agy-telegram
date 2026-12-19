@@ -110,3 +110,39 @@ async def test_task_scheduler_async_loop_and_overlap_guard(tmp_path):
     release.set()
     await asyncio.sleep(0.05)
     await sched.stop()
+
+
+def test_scheduler_task_mode_persistence_and_backward_compat(tmp_path):
+    from gateway.scheduler import ScheduledTask
+
+    store = tmp_path / "schedules.json"
+    sched = TaskScheduler(schedules_file=store, min_interval_seconds=60)
+    t_default = sched.add_task(chat_id=100, project="news", schedule="30m", prompt="Digest", kind="cron")
+    t_session = sched.add_task(
+        chat_id=100,
+        project="admin",
+        schedule="30m",
+        prompt="Review task list",
+        kind="heartbeat",
+        mode="session",
+    )
+    assert t_default.mode == "ephemeral"
+    assert t_session.mode == "session"
+
+    # Reload from disk
+    sched2 = TaskScheduler(schedules_file=store, min_interval_seconds=60)
+    assert sched2.get_task(t_default.task_id).mode == "ephemeral"
+    assert sched2.get_task(t_session.task_id).mode == "session"
+
+    # Legacy dict without `mode` defaults to ephemeral
+    legacy = ScheduledTask.from_dict(
+        {
+            "task_id": "leg12345",
+            "chat_id": 100,
+            "project": "legacy",
+            "schedule": "1h",
+            "prompt": "Check",
+            "kind": "cron",
+        }
+    )
+    assert legacy.mode == "ephemeral"

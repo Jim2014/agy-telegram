@@ -217,6 +217,7 @@ class ScheduledTask:
     prompt: str
     enabled: bool = True
     kind: str = "cron"  # "cron" | "heartbeat"
+    mode: str = "ephemeral"  # "ephemeral" | "session"
     created_at: float = 0.0
     last_run_at: float = 0.0
     next_run_at: float = 0.0
@@ -233,6 +234,7 @@ class ScheduledTask:
             "prompt": self.prompt,
             "enabled": self.enabled,
             "kind": self.kind,
+            "mode": self.mode,
             "created_at": self.created_at,
             "last_run_at": self.last_run_at,
             "next_run_at": self.next_run_at,
@@ -251,6 +253,7 @@ class ScheduledTask:
             prompt=str(data["prompt"]),
             enabled=bool(data.get("enabled", True)),
             kind=str(data.get("kind") or "cron"),
+            mode="session" if str(data.get("mode") or "").strip().lower() == "session" else "ephemeral",
             created_at=float(data.get("created_at", 0.0)),
             last_run_at=float(data.get("last_run_at", 0.0)),
             next_run_at=float(data.get("next_run_at", 0.0)),
@@ -327,6 +330,7 @@ class TaskScheduler:
         schedule: str,
         prompt: str,
         kind: str = "cron",
+        mode: str = "ephemeral",
         now: Optional[float] = None,
     ) -> ScheduledTask:
         """Validate schedule spec, create a new ScheduledTask, and persist it."""
@@ -343,6 +347,7 @@ class TaskScheduler:
             norm_kind = raw_kind
         else:
             norm_kind = "cron"
+        norm_mode = "session" if (mode or "").strip().lower() == "session" else "ephemeral"
         ts = time.time() if now is None else float(now)
         next_ts = compute_next_run(
             normalized_spec,
@@ -362,6 +367,7 @@ class TaskScheduler:
             prompt=clean_prompt,
             enabled=True,
             kind=norm_kind,
+            mode=norm_mode,
             created_at=ts,
             next_run_at=next_ts,
         )
