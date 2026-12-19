@@ -325,6 +325,8 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
 
                 for tab_id in ("#tab-schedules", "#tab-reports"):
                     await _open_menu(page)
+                    if tab_id == "#tab-reports":
+                        await page.evaluate("() => { const d = document.getElementById('menu-more-details'); if (d) d.open = true; }")
                     await page.click(tab_id)
                     await page.wait_for_timeout(150)
                     overflow = await page.evaluate(
@@ -500,6 +502,7 @@ async def test_playwright_mobile_skills_and_artifacts_panel(
                 )
                 assert len(tops) == 7
 
+                await page.evaluate("() => { const d = document.getElementById('menu-more-details'); if (d) d.open = true; }")
                 await page.click("#tab-skills")
                 row = page.locator("#artifacts-list .file-row").filter(has_text="implementation_plan.md")
                 await row.wait_for(state="visible", timeout=5000)

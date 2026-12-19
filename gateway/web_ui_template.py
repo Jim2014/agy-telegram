@@ -1132,15 +1132,24 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         <button type="button" class="btn icon-btn menu-btn" id="btn-menu-close" aria-label="Close menu" title="Close">✕</button>
       </div>
       <div id="menu-quota" class="menu-quota"></div>
+      <div style="display:flex;gap:8px;margin-bottom:10px;">
+        <button type="button" class="btn primary" id="btn-menu-new-bot" style="flex:1 1 0;">🤖 New Bot</button>
+        <button type="button" class="btn" id="btn-menu-new-project" style="flex:1 1 0;">📁 New Project</button>
+      </div>
       <div class="nav-menu-list" role="tablist" aria-label="Workspace Sections">
-        <button type="button" class="menu-item tab-btn" role="tab" id="tab-board" aria-selected="false" data-tab="board"><span class="mi-ico">🎛️</span><span class="mi-txt"><span class="mi-lbl">Board</span><span class="mi-sub">Projects &amp; events</span></span></button>
-        <button type="button" class="menu-item tab-btn" role="tab" id="tab-files" aria-selected="false" data-tab="files"><span class="mi-ico">📁</span><span class="mi-txt"><span class="mi-lbl">Files</span><span class="mi-sub">Browse workspace</span></span></button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-board" aria-selected="false" data-tab="board"><span class="mi-ico">🎛️</span><span class="mi-txt"><span class="mi-lbl">Board</span><span class="mi-sub">Bots &amp; projects</span></span></button>
         <button type="button" class="menu-item tab-btn" role="tab" id="tab-schedules" aria-selected="false" data-tab="schedules"><span class="mi-ico">⏰</span><span class="mi-txt"><span class="mi-lbl">Tasks</span><span class="mi-sub">Schedules &amp; digest</span></span></button>
-        <button type="button" class="menu-item tab-btn" role="tab" id="tab-reports" aria-selected="false" data-tab="reports"><span class="mi-ico">📄</span><span class="mi-txt"><span class="mi-lbl">Reports</span><span class="mi-sub">HTML reports &amp; logs</span></span></button>
-        <button type="button" class="menu-item tab-btn" role="tab" id="tab-skills" aria-selected="false" data-tab="skills"><span class="mi-ico">🧩</span><span class="mi-txt"><span class="mi-lbl">Skills</span><span class="mi-sub">Skills &amp; artifacts</span></span></button>
-        <button type="button" class="menu-item tab-btn" role="tab" id="tab-settings" aria-selected="false" data-tab="settings"><span class="mi-ico">⚙️</span><span class="mi-txt"><span class="mi-lbl">Settings</span><span class="mi-sub">Model, effort, access</span></span></button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-files" aria-selected="false" data-tab="files"><span class="mi-ico">📁</span><span class="mi-txt"><span class="mi-lbl">Files</span><span class="mi-sub">Browse workspace</span></span></button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-settings" aria-selected="false" data-tab="settings"><span class="mi-ico">⚙️</span><span class="mi-txt"><span class="mi-lbl">Settings</span><span class="mi-sub">Model, storage, access</span></span></button>
         <button type="button" class="menu-item tab-btn menu-item-wide" role="tab" id="tab-usage" aria-selected="false" data-tab="usage"><span class="mi-ico">📊</span><span class="mi-txt"><span class="mi-lbl">Usage &amp; Quota</span><span class="mi-sub">Limits, credits, tokens</span></span></button>
       </div>
+      <details id="menu-more-details" style="margin-top:8px;">
+        <summary class="muted" style="cursor:pointer;font-size:12px;padding:6px 4px;user-select:none;">More Tools</summary>
+        <div class="nav-menu-list" role="tablist" aria-label="More Tools" style="margin-top:6px;">
+          <button type="button" class="menu-item tab-btn" role="tab" id="tab-skills" aria-selected="false" data-tab="skills"><span class="mi-ico">🧩</span><span class="mi-txt"><span class="mi-lbl">Skills</span><span class="mi-sub">Skills &amp; artifacts</span></span></button>
+          <button type="button" class="menu-item tab-btn" role="tab" id="tab-reports" aria-selected="false" data-tab="reports"><span class="mi-ico">📄</span><span class="mi-txt"><span class="mi-lbl">Reports</span><span class="mi-sub">HTML reports &amp; logs</span></span></button>
+        </div>
+      </details>
       <div class="nav-menu-foot">
         <span id="menu-usage-meta" class="mono nav-session-meta">0 turns</span>
         <button type="button" class="btn compact" id="btn-refresh-all">🔄 Refresh</button>
@@ -1167,6 +1176,30 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         <h2>Recent Bus &amp; Control Events</h2>
       </div>
       <div id="board-events"></div>
+    </section>
+
+    <!-- NEW BOT FULL-SCREEN SUB-PAGE -->
+    <section id="panel-new-bot" class="panel" role="tabpanel">
+      <div class="card">
+        <h2 style="margin:0 0 6px;">🤖 Create Autonomous Bot</h2>
+        <div class="settings-hint" style="margin:0 0 12px;">
+          Give your bot a name. It will create its own workspace folder, install <code>bot.md</code> rules, gitignore <code>.bot/</code>, and immediately start onboarding to define goals, milestones, and heartbeat checks.
+        </div>
+        <div class="sched-stack">
+          <div class="settings-field" style="margin-bottom:8px;">
+            <label for="new-bot-name">Bot Name</label>
+            <input id="new-bot-name" placeholder="e.g. chief-of-staff, jobx-bot" autocomplete="off" />
+          </div>
+          <div class="settings-field" style="margin-bottom:8px;">
+            <label for="new-bot-goal">Initial Focus / Goal (optional)</label>
+            <textarea id="new-bot-goal" rows="2" placeholder="Leave blank to let the bot ask you on first turn..."></textarea>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:6px;">
+            <button type="button" class="btn" id="btn-new-bot-cancel" style="flex:0 0 auto;">Cancel</button>
+            <button type="button" class="btn primary" id="btn-new-bot-create" style="flex:1 1 auto;">🤖 Create &amp; Start Bot</button>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- NEW PROJECT FULL-SCREEN SUB-PAGE -->
@@ -1918,6 +1951,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       skills: "🧩 Skills",
       settings: "⚙️ Settings",
       usage: "📊 Usage & Quota",
+      "new-project": "📁 New Project",
+      "new-bot": "🤖 New Bot",
     }};
 
     function selectTab(tab, projOverride = "") {{
@@ -2053,18 +2088,29 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       const projects = state.projectsList || [];
       const chatSel = document.getElementById("chat-project-select");
       if (!chatSel) return;
-      const chatOpts = projects.map((p) => {{
-        let label = p.name;
+      const fmtOpt = (p) => {{
+        const isBot = (p.project_type || "project") === "bot";
+        const typeIco = isBot ? "🤖" : "📁";
+        let label = `${{typeIco}} ${{p.name}}`;
         if (state.runningProjects.has(p.name)) {{
-          label = `⏳ ${{p.name}} (running)`;
+          label = `⏳ ${{typeIco}} ${{p.name}} (running)`;
         }} else if (p.status === "paused") {{
-          label = `⏸️ ${{p.name}} (paused)`;
+          label = `⏸️ ${{typeIco}} ${{p.name}} (paused)`;
         }} else if (p.status === "stopped") {{
-          label = `⏹️ ${{p.name}} (stopped)`;
+          label = `⏹️ ${{typeIco}} ${{p.name}} (stopped)`;
         }}
         return `<option value="${{esc(p.name)}}">${{esc(label)}}</option>`;
-      }}).join("");
-      const nextHtml = chatOpts || '<option value="default">default</option>';
+      }};
+      const bots = projects.filter((p) => (p.project_type || "project") === "bot");
+      const projs = projects.filter((p) => (p.project_type || "project") !== "bot");
+      let chatOpts = "";
+      if (bots.length) {{
+        chatOpts += `<optgroup label="Bots">${{bots.map(fmtOpt).join("")}}</optgroup>`;
+      }}
+      if (projs.length) {{
+        chatOpts += `<optgroup label="Projects">${{projs.map(fmtOpt).join("")}}</optgroup>`;
+      }}
+      const nextHtml = chatOpts || '<option value="default">📁 default</option>';
       if (chatSel.dataset.renderedHtml !== nextHtml) {{
         chatSel.innerHTML = nextHtml;
         chatSel.dataset.renderedHtml = nextHtml;
@@ -3716,6 +3762,63 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     document.getElementById("btn-new-proj-toggle").addEventListener("click", () => {{
       setHashRoute("new-project");
+    }});
+    document.getElementById("btn-menu-new-project")?.addEventListener("click", () => {{
+      closeMenu();
+      setHashRoute("new-project");
+    }});
+    document.getElementById("btn-menu-new-bot")?.addEventListener("click", () => {{
+      closeMenu();
+      setHashRoute("new-bot");
+      setTimeout(() => document.getElementById("new-bot-name")?.focus(), 80);
+    }});
+    document.getElementById("btn-new-bot-cancel")?.addEventListener("click", () => {{
+      setHashRoute("chat");
+    }});
+    document.getElementById("btn-new-bot-create")?.addEventListener("click", async () => {{
+      const rawName = (document.getElementById("new-bot-name")?.value || "").trim();
+      const initGoal = (document.getElementById("new-bot-goal")?.value || "").trim();
+      if (!rawName) {{
+        toast("Please enter a bot name");
+        document.getElementById("new-bot-name")?.focus();
+        return;
+      }}
+      const safeFolder = rawName.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "bot";
+      let baseRoot = "";
+      try {{
+        const rootsRes = await apiFetch("/api/settings/project-roots");
+        const roots = rootsRes.roots || [];
+        if (roots.length) baseRoot = String(roots[0]).replace(/\/+$/, "");
+      }} catch (_e) {{}}
+      const botPath = baseRoot ? `${{baseRoot}}/${{safeFolder}}` : `~/${{safeFolder}}`;
+      try {{
+        await apiFetch("/api/projects", {{
+          method: "POST",
+          body: JSON.stringify({{
+            name: safeFolder,
+            path: botPath,
+            init_rule: true,
+            create_dir: true,
+            project_type: "bot",
+            permission_preset: "turbo",
+          }}),
+        }});
+        document.getElementById("new-bot-name").value = "";
+        document.getElementById("new-bot-goal").value = "";
+        await refreshState();
+        await apiFetch(`/api/projects/${{encodeURIComponent(safeFolder)}}/open`, {{ method: "POST", body: "{{}}" }});
+        state.activeProject = safeFolder;
+        await refreshState();
+        switchTab("chat", safeFolder);
+        const kickoff = initGoal
+          ? `You are the new autonomous bot "${{safeFolder}}". Read your bot rules in .agents/rules/agy-bus.md. Initial focus/goal from the user: "${{initGoal}}". Draft .bot/memory.md, .bot/goals.md, and .bot/heartbeat.md, introduce yourself concisely, confirm the plan, and ask if the user wants to enable a self-waking heartbeat schedule (e.g. every 30m or daily).`
+          : `You are the new autonomous bot "${{safeFolder}}". Read your bot rules in .agents/rules/agy-bus.md and begin First-Run Onboarding: introduce yourself briefly, and ask the user for (1) your role & focus, (2) initial goals & milestones, (3) desired wake-up cadence, and (4) any action boundaries so you can initialize .bot/memory.md, .bot/goals.md, and .bot/heartbeat.md.`;
+        const input = document.getElementById("chat-input");
+        if (input) input.value = kickoff;
+        await sendChatPrompt();
+      }} catch (err) {{
+        toast(err.message || "Failed to create bot");
+      }}
     }});
     document.getElementById("btn-new-proj-close").addEventListener("click", () => {{
       setHashRoute("board");
