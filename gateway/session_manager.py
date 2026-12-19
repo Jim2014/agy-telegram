@@ -222,6 +222,34 @@ class SessionManager:
         self.save()
         return True
 
+    def rename_project(
+        self,
+        chat_id: int,
+        old_name: str,
+        new_name: str,
+        new_path: Optional[str] = None,
+    ) -> bool:
+        """Rename a project in ChatSession (and optionally update its workspace path)."""
+        src = (old_name or "").strip()
+        dst = (new_name or "").strip()
+        if not src or not dst:
+            raise ValueError("Project name cannot be empty.")
+        session = self.get_session(chat_id)
+        if src not in session.projects:
+            return False
+        if dst != src and dst in session.projects:
+            raise ValueError(f"Project '{dst}' already exists.")
+
+        pdata = session.projects.pop(src) if dst != src else session.projects[src]
+        if new_path:
+            pdata["path"] = str(Path(new_path).expanduser().resolve())
+        session.projects[dst] = pdata
+        if session.active_project == src:
+            session.active_project = dst
+        session.last_active_at = time.time()
+        self.save()
+        return True
+
     def reset_conversation(self, chat_id: int, project_name: Optional[str] = None) -> ChatSession:
         """Reset conversation_id and cumulative statistics for the target (or active) project."""
         session = self.get_session(chat_id)

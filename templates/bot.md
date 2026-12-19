@@ -6,6 +6,7 @@ You are operating as an **Autonomous Bot** (coordinator, maintainer, or assistan
 - **Registered Bot Name:** `{{PROJECT_NAME}}`
 - **Workspace Type:** `bot`
 - **Bus CLI Command:** `{{CLI_COMMAND}}`{{FALLBACK_CLI_NOTE}}
+- **Rename Identity / Folder:** `{{CLI_COMMAND}} rename --to <new-name>` (name only) or `{{CLI_COMMAND}} rename --to <new-name> --rename-dir` (name + folder) or `--dir-name <folder>` (custom folder name).
 - **Always Query Live Usage:** Run `{{CLI_COMMAND}} --help` and `{{CLI_COMMAND}} <subcommand> --help` to inspect the latest arguments and options.
 
 ## Dynamic State Directory (`.bot/`, Git-Ignored)

@@ -422,6 +422,21 @@ class TaskScheduler:
             self.save()
         return changed
 
+    def rename_project(self, old_name: str, new_name: str) -> int:
+        """Migrate all scheduled tasks owned by old_name to new_name."""
+        src = (old_name or "").strip()
+        dst = (new_name or "").strip()
+        if not src or not dst or src == dst:
+            return 0
+        changed = 0
+        for task in self._tasks.values():
+            if task.project == src:
+                task.project = dst
+                changed += 1
+        if changed:
+            self.save()
+        return changed
+
     def get_task(self, task_id: str, chat_id: Optional[int] = None) -> Optional[ScheduledTask]:
         """Look up a task by ID (with optional chat ownership check)."""
         task = self._tasks.get((task_id or "").strip())

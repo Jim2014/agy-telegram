@@ -157,6 +157,24 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Return the gateway's current LAN/Tailscale mode and reachable IPv4 host.",
     )
 
+    ren_p = sub.add_parser(
+        "rename",
+        help="Rename this registered project/bot (and optionally its workspace folder)",
+        description="Update the registered name in Control Plane / SessionManager, and optionally rename the workspace folder on disk.",
+    )
+    ren_p.add_argument("--to", dest="new_name", default="", help="New registered project/bot name")
+    ren_p.add_argument(
+        "--rename-dir",
+        action="store_true",
+        help="Also rename the workspace folder on disk to match --to",
+    )
+    ren_p.add_argument(
+        "--dir-name",
+        dest="dir_name",
+        default="",
+        help="Optional explicit folder name on disk (keeps parent directory)",
+    )
+
     svc_p = sub.add_parser(
         "service",
         help="Register this project's local web service port and short description",
@@ -271,6 +289,14 @@ def _build_request_payload(args: argparse.Namespace) -> Dict[str, Any]:
         payload["port"] = args.port
         payload["path"] = args.path
         payload["desc"] = args.desc
+    elif args.command == "rename":
+        payload["action"] = "rename"
+        if args.new_name:
+            payload["new_name"] = args.new_name.strip()
+        if args.rename_dir:
+            payload["rename_dir"] = True
+        if args.dir_name:
+            payload["new_dir_name"] = args.dir_name.strip()
     elif args.command == "whoami":
         payload["action"] = "whoami"
     elif args.command == "status":
@@ -355,6 +381,9 @@ def _format_human_output(command: str, subcmd: Optional[str], resp: Dict[str, An
             f"Project: {p.get('name')} | Status: {p.get('status')} | Mode: {p.get('comm_mode')} | "
             f"State: {p.get('last_state')} | Path: {p.get('path')}"
         )
+
+    if command == "rename":
+        return f"Renamed '{resp.get('old_name')}' -> '{resp.get('name')}' (path: {resp.get('path')})"
 
     if command == "heartbeat":
         return (

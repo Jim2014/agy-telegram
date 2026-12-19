@@ -226,6 +226,63 @@ class BusServer:
                 "service_desc": (updated or proj).get("service_desc", desc_val),
             }
 
+        if action == "rename":
+            new_name = str(req.get("new_name") or "").strip() or pname
+            rename_dir = bool(req.get("rename_dir", False))
+            new_dir_name = str(req.get("new_dir_name") or "").strip() or None
+            if new_name == pname and not rename_dir and not new_dir_name:
+                return {"ok": False, "error": "Provide --to <new-name>, --rename-dir, or --dir-name <folder>."}
+            core = getattr(self, "gateway_core", None)
+            if core is not None and hasattr(core, "rename_project"):
+                chat_id = self._resolve_chat_id(proj) or 0
+                updated, r_err = await core.rename_project(
+                    chat_id,
+                    pname,
+                    new_name,
+                    rename_dir=rename_dir,
+                    new_dir_name=new_dir_name,
+                    source="bus",
+                    allow_while_busy=True,
+                )
+                if updated is None:
+                    return {"ok": False, "error": r_err or "Rename failed"}
+                return {
+                    "ok": True,
+                    "old_name": pname,
+                    "name": updated.get("name", new_name),
+                    "path": updated.get("path", ""),
+                    "project": updated,
+                }
+            # Fallback if BusServer is tested standalone without GatewayCore
+            old_path_str = str(proj.get("path") or "")
+            final_path_str = old_path_str
+            target_folder = new_dir_name or (new_name if rename_dir else "")
+            if target_folder:
+                if any(sep in target_folder for sep in ("/", "\\")) or target_folder in (".", "..") or ".." in target_folder:
+                    return {"ok": False, "error": f"Invalid folder name '{target_folder}'."}
+                old_p = Path(old_path_str).expanduser().resolve()
+                new_p = old_p.parent / target_folder
+                if new_p != old_p:
+                    if not old_p.exists():
+                        return {"ok": False, "error": f"Directory does not exist: {old_p}"}
+                    if new_p.exists():
+                        return {"ok": False, "error": f"Target directory already exists: {new_p}"}
+                    old_p.rename(new_p)
+                    final_path_str = str(new_p)
+            try:
+                updated = self.control_plane.rename_project(pname, new_name, new_path=final_path_str or None)
+            except ValueError as e:
+                return {"ok": False, "error": str(e)}
+            if updated is None:
+                return {"ok": False, "error": f"Project '{pname}' not found."}
+            return {
+                "ok": True,
+                "old_name": pname,
+                "name": updated.get("name", new_name),
+                "path": updated.get("path", ""),
+                "project": updated,
+            }
+
         if action == "heartbeat":
             state = str(req.get("state") or "ok").strip().lower()
             summary = str(req.get("summary") or "").strip()

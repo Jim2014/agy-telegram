@@ -289,6 +289,7 @@ class WebUIServer:
         app.router.add_post("/api/projects", self._handle_project_create)
         app.router.add_post("/api/projects/sync-rules", self._handle_projects_sync_rules)
         app.router.add_delete("/api/projects/{name}", self._handle_project_delete)
+        app.router.add_post("/api/projects/{name}/rename", self._handle_project_rename)
         app.router.add_post("/api/projects/{name}/status", self._handle_project_status)
         app.router.add_post("/api/projects/{name}/role", self._handle_project_role)
         app.router.add_post("/api/projects/{name}/type", self._handle_project_type)
@@ -1539,6 +1540,37 @@ class WebUIServer:
             status = 409 if "running" in err else 404
             return web.json_response({"ok": False, "error": err}, status=status)
         return web.json_response({"ok": True, "deleted": pname})
+
+    async def _handle_project_rename(self, request: web.Request) -> web.Response:
+        """Rename a registered project/bot and optionally its workspace folder."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        chat_id = self._default_chat_id()
+        if not chat_id:
+            return web.json_response({"ok": False, "error": "No active chat session"}, status=400)
+        pname = request.match_info["name"].strip()
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Expected JSON object"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"ok": False, "error": "Expected JSON object"}, status=400)
+        new_name = str(body.get("new_name") or "").strip() or pname
+        rename_dir = bool(body.get("rename_dir", False))
+        new_dir_name = str(body.get("new_dir_name") or "").strip() or None
+        updated, err = await self.bot.core.rename_project(
+            chat_id,
+            pname,
+            new_name,
+            rename_dir=rename_dir,
+            new_dir_name=new_dir_name,
+            source="web",
+        )
+        if updated is None:
+            status = 409 if ("running" in err or "exists" in err) else 400
+            return web.json_response({"ok": False, "error": err}, status=status)
+        return web.json_response({"ok": True, "old_name": pname, "project": updated})
 
     @staticmethod
     def _is_sensitive_env_file(name: str) -> bool:

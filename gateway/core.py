@@ -1691,6 +1691,118 @@ class GatewayCore:
         )
         return True, ""
 
+    async def rename_project(
+        self,
+        chat_id: int,
+        old_name: str,
+        new_name: str,
+        *,
+        rename_dir: bool = False,
+        new_dir_name: Optional[str] = None,
+        source: str = "web",
+        allow_while_busy: bool = False,
+    ) -> Tuple[Optional[Dict[str, Any]], str]:
+        """Rename a project/bot in ControlPlane, SessionManager, Scheduler, and optionally its folder."""
+        src = (old_name or "").strip()
+        dst = (new_name or "").strip()
+        if not src or not dst:
+            return None, "Project name cannot be empty"
+        if any(sep in dst for sep in ("/", "\\")) or dst in (".", "..") or ".." in dst:
+            return None, f"Invalid project name '{dst}'"
+
+        sess = self.session_manager.get_session(chat_id)
+        cp_proj = self.control_plane.get_project(src)
+        in_session = src in sess.projects
+        if cp_proj is None and not in_session:
+            return None, f"Project '{src}' not found"
+
+        if not allow_while_busy and self.is_project_busy(chat_id, src):
+            return None, "A turn is currently running"
+
+        if dst != src and (self.control_plane.get_project(dst) is not None or dst in sess.projects):
+            return None, f"Project '{dst}' already exists"
+
+        old_path_str = str((cp_proj or {}).get("path") or (sess.projects.get(src) or {}).get("path") or "")
+        final_path_str = old_path_str
+
+        target_folder = (new_dir_name or "").strip()
+        if not target_folder and rename_dir:
+            target_folder = dst
+
+        if target_folder:
+            if any(sep in target_folder for sep in ("/", "\\")) or target_folder in (".", "..") or ".." in target_folder:
+                return None, f"Invalid folder name '{target_folder}'"
+            if not old_path_str:
+                return None, f"Project '{src}' has no workspace path to rename"
+            old_path_obj = Path(old_path_str).expanduser().resolve()
+            new_path_obj = old_path_obj.parent / target_folder
+            if new_path_obj != old_path_obj:
+                if not old_path_obj.exists():
+                    return None, f"Directory does not exist: {old_path_obj}"
+                if new_path_obj.exists():
+                    return None, f"Target directory already exists: {new_path_obj}"
+                try:
+                    old_path_obj.rename(new_path_obj)
+                except OSError as exc:
+                    return None, f"Failed to rename directory: {exc}"
+                final_path_str = str(new_path_obj)
+            else:
+                final_path_str = str(old_path_obj)
+
+        # Update all chat sessions referencing src (usually single primary chat)
+        for cid in list(self.session_manager._sessions.keys()):
+            s_obj = self.session_manager.get_session(cid)
+            if src in s_obj.projects:
+                self.session_manager.rename_project(cid, src, dst, new_path=final_path_str or None)
+
+        self.scheduler.rename_project(src, dst)
+        try:
+            updated_proj = self.control_plane.rename_project(src, dst, new_path=final_path_str or None)
+        except ValueError as exc:
+            return None, str(exc)
+
+        if dst != src:
+            old_pkey = self._project_key(chat_id, src)
+            new_pkey = self._project_key(chat_id, dst)
+            if old_pkey in self._busy_projects:
+                self._busy_projects.discard(old_pkey)
+                self._busy_projects.add(new_pkey)
+            bridge = self._project_bridges.pop(old_pkey, None)
+            if bridge is not None:
+                if final_path_str:
+                    bridge._current_working_dir = final_path_str
+                self._project_bridges[new_pkey] = bridge
+            live_turn = self._live_turns.pop(old_pkey, None)
+            if live_turn is not None:
+                live_turn["project"] = dst
+                self._live_turns[new_pkey] = live_turn
+        elif final_path_str:
+            pkey = self._project_key(chat_id, dst)
+            bridge = self._project_bridges.get(pkey)
+            if bridge is not None:
+                bridge._current_working_dir = final_path_str
+
+        if updated_proj and updated_proj.get("rule_installed"):
+            try:
+                self.init_project_rule(dst, source=source)
+                updated_proj = self.control_plane.get_project(dst) or updated_proj
+            except Exception:
+                pass
+
+        self.event_bus.publish(
+            event_type="project.updated",
+            project=dst,
+            chat_id=chat_id,
+            source=source,
+            payload={
+                "action": "rename",
+                "old_name": src,
+                "name": dst,
+                "path": final_path_str,
+            },
+        )
+        return updated_proj, ""
+
     def get_session_usage(self, chat_id: int) -> Dict[str, Any]:
         """Return active-project and cumulative session usage + effective knobs."""
         sess = self.session_manager.get_session(chat_id)

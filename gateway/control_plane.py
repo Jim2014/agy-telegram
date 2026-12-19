@@ -459,6 +459,65 @@ class ControlPlaneDB:
             conn.commit()
             return cur.rowcount > 0
 
+    def rename_project(
+        self,
+        old_name: str,
+        new_name: str,
+        new_path: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Rename a project in ControlPlaneDB and migrate its history, schedules, and events."""
+        src = (old_name or "").strip()
+        dst = (new_name or "").strip()
+        if not src or not dst:
+            raise ValueError("Project name cannot be empty.")
+        if any(sep in dst for sep in ("/", "\\")) or dst in (".", "..") or ".." in dst:
+            raise ValueError(f"Invalid project name '{dst}'.")
+
+        now = time.time()
+        proj: Optional[Dict[str, Any]] = None
+        old_path = ""
+        final_path = ""
+
+        with self._connect() as conn:
+            existing = conn.execute("SELECT * FROM projects WHERE name = ?", (src,)).fetchone()
+            if existing is None:
+                return None
+            old_path = str(existing["path"])
+            final_path = (
+                str(Path(new_path).expanduser().resolve())
+                if new_path
+                else old_path
+            )
+            if dst != src:
+                conflict = conn.execute("SELECT 1 FROM projects WHERE name = ?", (dst,)).fetchone()
+                if conflict is not None:
+                    raise ValueError(f"Project '{dst}' already exists.")
+                conn.execute(
+                    "UPDATE projects SET name = ?, path = ?, updated_at = ? WHERE name = ?",
+                    (dst, final_path, now, src),
+                )
+                conn.execute("UPDATE schedule_runs SET project = ? WHERE project = ?", (dst, src))
+                conn.execute("UPDATE events SET source_project = ? WHERE source_project = ?", (dst, src))
+                conn.execute("UPDATE messages SET project = ? WHERE project = ?", (dst, src))
+            elif final_path != old_path:
+                conn.execute(
+                    "UPDATE projects SET path = ?, updated_at = ? WHERE name = ?",
+                    (final_path, now, src),
+                )
+            row = conn.execute("SELECT * FROM projects WHERE name = ?", (dst,)).fetchone()
+            proj = self._row_to_project(row) if row else None
+
+        if proj is not None:
+            self.record_event(
+                event_type="control",
+                source_project=dst,
+                level="info",
+                title="Project renamed",
+                summary=f"Renamed '{src}' -> '{dst}' (path: {final_path})",
+                metadata={"old_name": src, "new_name": dst, "old_path": old_path, "new_path": final_path},
+            )
+        return proj
+
     def set_project_comm_mode(self, name: str, comm_mode: str) -> Optional[Dict[str, Any]]:
         """Update communication mode ('isolated' | 'mesh') and log control event."""
         norm_mode = (comm_mode or "").strip().lower()

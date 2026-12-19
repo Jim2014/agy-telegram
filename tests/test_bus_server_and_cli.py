@@ -332,3 +332,104 @@ async def test_bus_ipc_ask_dispatch_wait_jobs_roundtrip(tmp_path: Path, monkeypa
             assert "mode=session" in _format_human_output("schedule", "add", ok_sess)
         finally:
             await server.stop()
+
+
+@pytest.mark.asyncio
+async def test_bus_rename_name_only_and_with_directory(tmp_path):
+    from gateway.bus_cli import _build_parser, _build_request_payload, _format_human_output
+    from gateway.bus_server import BusServer
+    from gateway.control_plane import ControlPlaneDB
+    from gateway.core import GatewayCore
+    from gateway.event_bus import EventBus
+    from gateway.scheduler import TaskScheduler
+    from gateway.session_manager import SessionManager
+
+    bot_dir = tmp_path / "draft-bot"
+    bot_dir.mkdir()
+
+    cp = ControlPlaneDB(tmp_path / "cp.db")
+    sm = SessionManager(tmp_path / "sessions.json")
+    sched = TaskScheduler(tmp_path / "schedules.json", min_interval_seconds=60)
+    eb = EventBus()
+
+    sm.create_project(100, "draft-bot", str(bot_dir))
+    cp.register_project("draft-bot", str(bot_dir), chat_id=100, project_type="bot")
+    cp.record_message(project="draft-bot", role="user", content="hello", source="web", chat_id=100)
+    sched.add_task(chat_id=100, project="draft-bot", kind="heartbeat", schedule="30m", prompt="check")
+
+    class _Cfg:
+        agy_bin = "agy"
+        default_model = ""
+        default_effort = ""
+        permission_preset = "default"
+        busy_mode = "steer"
+        bus_max_schedules_per_project = 5
+        bus_min_schedule_interval = 300
+        bus_rate_limit_per_hour = 20
+
+    core = GatewayCore(
+        config=_Cfg(),
+        session_manager=sm,
+        control_plane=cp,
+        scheduler=sched,
+        event_bus=eb,
+    )
+    server = BusServer(
+        socket_path=tmp_path / "bus.sock",
+        control_plane=cp,
+        scheduler=sched,
+        default_chat_id_provider=lambda: 100,
+        gateway_core=core,
+    )
+
+    parser = _build_parser()
+    # 1. Name-only rename (keeps original folder on disk)
+    args1 = parser.parse_args(["rename", "--to", "chief-bot"])
+    req1 = _build_request_payload(args1)
+    req1["project"] = "draft-bot"
+    resp1 = await server.handle_request(req1)
+    assert resp1["ok"] is True
+    assert resp1["name"] == "chief-bot"
+    assert Path(resp1["path"]) == bot_dir.resolve()
+    assert bot_dir.exists()
+    assert cp.get_project("draft-bot") is None
+    assert cp.get_project("chief-bot") is not None
+    assert cp.list_messages("chief-bot", limit=10)[0]["content"] == "hello"
+    assert "chief-bot" in sm.get_session(100).projects
+    assert sm.get_session(100).active_project == "chief-bot"
+    assert len(sched.list_tasks_for_project("chief-bot")) == 1
+    assert "Renamed 'draft-bot' -> 'chief-bot'" in _format_human_output("rename", None, resp1)
+
+    # 2. Rename both name AND folder on disk
+    args2 = parser.parse_args(["rename", "--to", "ops-bot", "--rename-dir"])
+    req2 = _build_request_payload(args2)
+    req2["project"] = "chief-bot"
+    resp2 = await server.handle_request(req2)
+    assert resp2["ok"] is True
+    assert resp2["name"] == "ops-bot"
+    expected_dir = (tmp_path / "ops-bot").resolve()
+    assert Path(resp2["path"]) == expected_dir
+    assert expected_dir.exists()
+    assert not bot_dir.exists()
+    assert Path(sm.get_session(100).projects["ops-bot"]["path"]) == expected_dir
+
+    # 3. Custom folder name while keeping registered name
+    args3 = parser.parse_args(["rename", "--dir-name", "ops-workspace"])
+    req3 = _build_request_payload(args3)
+    req3["project"] = "ops-bot"
+    resp3 = await server.handle_request(req3)
+    assert resp3["ok"] is True
+    assert resp3["name"] == "ops-bot"
+    custom_dir = (tmp_path / "ops-workspace").resolve()
+    assert Path(resp3["path"]) == custom_dir
+    assert custom_dir.exists()
+    assert not expected_dir.exists()
+
+    # 4. Reject invalid path traversal in folder name
+    bad = await server.handle_request({
+        "action": "rename",
+        "project": "ops-bot",
+        "new_name": "ops-bot",
+        "new_dir_name": "../escape",
+    })
+    assert bad["ok"] is False
