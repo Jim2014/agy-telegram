@@ -1256,7 +1256,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           <input type="file" id="chat-file-input" multiple hidden />
           <textarea id="chat-input" rows="1" placeholder="Message active project..."></textarea>
           <button type="button" class="btn primary composer-btn" id="btn-chat-send">🚀 Send</button>
-          <button type="button" class="btn composer-btn" id="btn-chat-steer" style="display:none;" title="Steer running turn">🎯</button>
+          <button type="button" class="btn composer-btn" id="btn-chat-steer" style="display:none;" title="Steer running turn using text in input box">🎯 Steer</button>
           <button type="button" class="btn danger composer-btn" id="btn-chat-stop" style="display:none;" title="Stop running turn">🛑</button>
         </div>
       </div>
@@ -1512,8 +1512,11 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       const sendBtn = document.getElementById("btn-chat-send");
       const steerBtn = document.getElementById("btn-chat-steer");
       const stopBtn = document.getElementById("btn-chat-stop");
-      if (sendBtn) sendBtn.disabled = streamingHere;
       const showLiveControls = streamingHere || activeTurnHere || runningHere;
+      if (sendBtn) {{
+        sendBtn.disabled = showLiveControls;
+        sendBtn.style.display = showLiveControls ? "none" : "inline-flex";
+      }}
       if (steerBtn) steerBtn.style.display = showLiveControls ? "inline-flex" : "none";
       if (stopBtn) stopBtn.style.display = showLiveControls ? "inline-flex" : "none";
       const resetBtn = document.getElementById("btn-chat-reset");
@@ -2597,7 +2600,15 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         return;
       }}
       const sentAttachments = state.pendingAttachments.filter((a) => a.id);
-      if ((!prompt && !sentAttachments.length) || !proj || isProjectStreaming(proj)) return;
+      const isBusyHere = !!(proj && (isProjectStreaming(proj) || (activeTurnData && activeTurnData.project === proj) || (state.runningProjects && state.runningProjects.has(proj))));
+      if (isBusyHere && prompt && !sentAttachments.length) {{
+        await steerChatPrompt();
+        return;
+      }}
+      if ((!prompt && !sentAttachments.length) || !proj || isBusyHere) {{
+        if (isBusyHere && sentAttachments.length) toast("Cannot attach files mid-turn; wait for completion or stop first");
+        return;
+      }}
       state.pendingAttachments = [];
       renderPendingAttachments();
 
@@ -3826,17 +3837,39 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       uploadComposerFiles(files);
     }});
 
-    document.getElementById("btn-chat-steer").addEventListener("click", async () => {{
-      const inst = window.prompt("Steer instruction for running turn:");
-      if (!inst) return;
+    async function steerChatPrompt() {{
+      const input = document.getElementById("chat-input");
+      const inst = (input ? input.value : "").trim();
+      const proj = document.getElementById("chat-project-select").value || state.activeProject || "";
+      if (!inst) {{
+        if (input) input.focus();
+        toast("Type your steer instruction in the message box first");
+        return;
+      }}
       try {{
         await apiFetch("/api/chat/steer", {{
           method: "POST",
-          body: JSON.stringify({{ instruction: inst, project: state.activeProject || "" }}),
+          body: JSON.stringify({{ instruction: inst, project: proj }}),
         }});
+        if (input) {{
+          input.value = "";
+          input.style.height = "auto";
+        }}
+        const box = document.getElementById("chat-messages");
+        if (box) {{
+          const b = document.createElement("div");
+          b.className = "msg user";
+          b.innerHTML = `<div class="msg-head"><span>🎯 Steered (web)</span><span>Just now</span></div><div class="msg-body">${{renderMarkdown(inst)}}</div>`;
+          box.appendChild(b);
+          autoScrollChat(box);
+        }}
         toast("Steering injected");
-      }} catch (err) {{ toast(err.message); }}
-    }});
+      }} catch (err) {{
+        toast(err.message || "Failed to steer running turn");
+      }}
+    }}
+
+    document.getElementById("btn-chat-steer").addEventListener("click", steerChatPrompt);
     document.getElementById("btn-chat-stop").addEventListener("click", async () => {{
       try {{
         await apiFetch("/api/chat/stop", {{
