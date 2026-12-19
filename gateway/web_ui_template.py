@@ -1192,6 +1192,10 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             <input id="new-bot-name" placeholder="e.g. chief-of-staff, jobx-bot" autocomplete="off" />
           </div>
           <div class="settings-field" style="margin-bottom:8px;">
+            <label for="new-bot-folder">Folder Name <span class="muted" style="font-weight:400;">(defaults to Bot Name)</span></label>
+            <input id="new-bot-folder" placeholder="Auto-filled from Bot Name" autocomplete="off" />
+          </div>
+          <div class="settings-field" style="margin-bottom:8px;">
             <label for="new-bot-goal">Initial Focus / Goal (optional)</label>
             <textarea id="new-bot-goal" rows="2" placeholder="Leave blank to let the bot ask you on first turn..."></textarea>
           </div>
@@ -1246,7 +1250,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           <div style="font-size:12px;color:var(--muted);">
             Creating inside: <code id="proj-new-root-preview"></code>
           </div>
-          <input id="new-proj-folder-name" placeholder="New project &amp; folder name (e.g. alpha)" />
+          <input id="new-proj-new-name" placeholder="Project name (e.g. alpha)" autocomplete="off" />
+          <input id="new-proj-folder-name" placeholder="Folder name (defaults to Project Name)" autocomplete="off" />
           <div style="font-size:11px;color:var(--muted);word-break:break-all;">
             Target path: <code id="proj-new-path-preview"></code>
           </div>
@@ -3918,16 +3923,33 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
     }};
 
+    function _sanitizeFolderSlug(raw) {{
+      return String(raw || "").trim().replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+    }}
+
     function updateNewBotPathPreview() {{
       const el = document.getElementById("new-bot-path-preview");
       if (!el) return;
-      const raw = (document.getElementById("new-bot-name")?.value || "").trim();
-      const safe = raw.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "<bot-name>";
+      const folderEl = document.getElementById("new-bot-folder");
+      const rawName = (document.getElementById("new-bot-name")?.value || "").trim();
+      const rawFolder = (folderEl?.value || "").trim();
+      const safe = _sanitizeFolderSlug(rawFolder || rawName) || "<bot-folder>";
       const root = (cachedBotsRoot || "~/agy-bots").replace(/\/+$/, "");
       el.textContent = `Workspace: ${{root}}/${{safe}}`;
     }}
 
-    document.getElementById("new-bot-name")?.addEventListener("input", updateNewBotPathPreview);
+    document.getElementById("new-bot-name")?.addEventListener("input", () => {{
+      const folderEl = document.getElementById("new-bot-folder");
+      if (folderEl && folderEl.dataset.touched !== "1") {{
+        folderEl.value = _sanitizeFolderSlug(document.getElementById("new-bot-name")?.value || "");
+      }}
+      updateNewBotPathPreview();
+    }});
+    document.getElementById("new-bot-folder")?.addEventListener("input", (e) => {{
+      const v = (e.target.value || "").trim();
+      e.target.dataset.touched = v ? "1" : "0";
+      updateNewBotPathPreview();
+    }});
     document.getElementById("btn-bots-root-save")?.addEventListener("click", async () => {{
       const val = (document.getElementById("bots-root-input")?.value || "").trim();
       if (!val) {{
@@ -3958,13 +3980,19 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }});
     document.getElementById("btn-new-bot-create")?.addEventListener("click", async () => {{
       const rawName = (document.getElementById("new-bot-name")?.value || "").trim();
+      const rawFolder = (document.getElementById("new-bot-folder")?.value || "").trim();
       const initGoal = (document.getElementById("new-bot-goal")?.value || "").trim();
       if (!rawName) {{
         toast("Please enter a bot name");
         document.getElementById("new-bot-name")?.focus();
         return;
       }}
-      const safeFolder = rawName.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "bot";
+      if (rawName.includes("/") || rawName.includes("\\\\") || rawName === "." || rawName === ".." || rawName.includes("..")) {{
+        toast("Bot name cannot contain slashes or '..'");
+        document.getElementById("new-bot-name")?.focus();
+        return;
+      }}
+      const safeFolder = _sanitizeFolderSlug(rawFolder || rawName) || "bot";
       let baseRoot = cachedBotsRoot;
       if (!baseRoot) {{
         try {{
@@ -3979,7 +4007,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         await apiFetch("/api/projects", {{
           method: "POST",
           body: JSON.stringify({{
-            name: safeFolder,
+            name: rawName,
             path: botPath,
             init_rule: true,
             create_dir: true,
@@ -3988,18 +4016,24 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           }}),
         }});
         document.getElementById("new-bot-name").value = "";
+        const bfEl = document.getElementById("new-bot-folder");
+        if (bfEl) {{
+          bfEl.value = "";
+          bfEl.dataset.touched = "0";
+        }}
         document.getElementById("new-bot-goal").value = "";
+        updateNewBotPathPreview();
         await refreshState();
-        await apiFetch(`/api/projects/${{encodeURIComponent(safeFolder)}}/open`, {{ method: "POST", body: "{{}}" }});
-        state.activeProject = safeFolder;
+        await apiFetch(`/api/projects/${{encodeURIComponent(rawName)}}/open`, {{ method: "POST", body: "{{}}" }});
+        state.activeProject = rawName;
         await refreshState();
         const projSel = document.getElementById("chat-project-select");
-        if (projSel) projSel.value = safeFolder;
-        setHashRoute("chat", safeFolder);
-        selectTab("chat", safeFolder);
+        if (projSel) projSel.value = rawName;
+        setHashRoute("chat", rawName);
+        selectTab("chat", rawName);
         const kickoff = initGoal
-          ? `You are the new autonomous bot "${{safeFolder}}". Read your bot rules in .agents/rules/agy-bus.md. Initial focus/goal from the user: "${{initGoal}}". Draft .bot/memory.md, .bot/goals.md, and .bot/heartbeat.md, introduce yourself concisely, confirm the plan, and ask if the user wants to enable a self-waking heartbeat schedule (e.g. every 30m or daily).`
-          : `You are the new autonomous bot "${{safeFolder}}". Read your bot rules in .agents/rules/agy-bus.md and begin First-Run Onboarding: introduce yourself briefly, and ask the user for (1) your role & focus, (2) initial goals & milestones, (3) desired wake-up cadence, and (4) any action boundaries so you can initialize .bot/memory.md, .bot/goals.md, and .bot/heartbeat.md.`;
+          ? `You are the new autonomous bot "${{rawName}}". Read your bot rules in .agents/rules/agy-bus.md. Initial focus/goal from the user: "${{initGoal}}". Draft .bot/memory.md, .bot/goals.md, and .bot/heartbeat.md, introduce yourself concisely, confirm the plan, and ask if the user wants to enable a self-waking heartbeat schedule (e.g. every 30m or daily).`
+          : `You are the new autonomous bot "${{rawName}}". Read your bot rules in .agents/rules/agy-bus.md and begin First-Run Onboarding: introduce yourself briefly, and ask the user for (1) your role & focus, (2) initial goals & milestones, (3) desired wake-up cadence, and (4) any action boundaries so you can initialize .bot/memory.md, .bot/goals.md, and .bot/heartbeat.md.`;
         const input = document.getElementById("chat-input");
         if (input) input.value = kickoff;
         await sendChatPrompt();
@@ -4047,7 +4081,18 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       clearTimeout(projBrowser.searchTimer);
       projBrowser.searchTimer = setTimeout(() => loadDirBrowser(), 220);
     }});
-    document.getElementById("new-proj-folder-name").addEventListener("input", updateNewFolderPreview);
+    document.getElementById("new-proj-new-name")?.addEventListener("input", () => {{
+      const folderEl = document.getElementById("new-proj-folder-name");
+      if (folderEl && folderEl.dataset.touched !== "1") {{
+        folderEl.value = _sanitizeFolderSlug(document.getElementById("new-proj-new-name")?.value || "");
+      }}
+      updateNewFolderPreview();
+    }});
+    document.getElementById("new-proj-folder-name").addEventListener("input", (e) => {{
+      const v = (e.target.value || "").trim();
+      e.target.dataset.touched = v ? "1" : "0";
+      updateNewFolderPreview();
+    }});
 
     document.getElementById("btn-new-proj-create").addEventListener("click", async () => {{
       const initRule = !!document.getElementById("new-proj-init").checked;
@@ -4056,17 +4101,23 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       let createDir = false;
 
       if (projBrowser.mode === "new") {{
-        const folder = document.getElementById("new-proj-folder-name").value.trim().replace(/^\\/+|\\/+$/g, "");
+        const projName = (document.getElementById("new-proj-new-name")?.value || "").trim();
+        const rawFolder = document.getElementById("new-proj-folder-name").value.trim().replace(/^\\/+|\\/+$/g, "");
+        const folder = rawFolder || _sanitizeFolderSlug(projName);
         const root = projBrowser.defaultRoot || projBrowser.currentPath || "";
-        if (!folder || !root) {{
-          toast("Select a workspace root and enter a folder name");
+        if (!projName && !folder) {{
+          toast("Enter a project name and folder name");
+          return;
+        }}
+        if (!root) {{
+          toast("Select a workspace root first");
           return;
         }}
         if (folder.includes("/") || folder === "." || folder === "..") {{
           toast("Enter a single folder name without slashes");
           return;
         }}
-        name = folder;
+        name = projName || folder;
         const sep = root.endsWith("/") ? "" : "/";
         path = `${{root}}${{sep}}${{folder}}`;
         createDir = true;
@@ -4095,7 +4146,13 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         }});
         document.getElementById("new-proj-name").value = "";
         document.getElementById("new-proj-path").value = "";
-        document.getElementById("new-proj-folder-name").value = "";
+        const npn = document.getElementById("new-proj-new-name");
+        if (npn) npn.value = "";
+        const npf = document.getElementById("new-proj-folder-name");
+        if (npf) {{
+          npf.value = "";
+          npf.dataset.touched = "0";
+        }}
         projBrowser.selectedPath = "";
         projBrowser.autoFilledName = "";
         state.activeProject = name;
