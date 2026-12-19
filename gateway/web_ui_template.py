@@ -1394,6 +1394,35 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           <button type="button" class="btn compact" id="btn-gemini-fb-check">🔄 Check Quota &amp; Switch Back</button>
         </div>
       </div>
+      <div class="section-head"><h2>🗄️ Storage &amp; Maintenance</h2></div>
+      <div class="card">
+        <div class="settings-hint" id="maint-usage" style="margin:0 0 10px;">Loading storage usage...</div>
+        <div class="settings-field">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+            <input type="checkbox" id="maint-enabled" style="width:auto;" />
+            <span>Auto maintenance (hourly, idle projects only)</span>
+          </label>
+        </div>
+        <div class="settings-field">
+          <label for="maint-agy-mb">agy compact threshold (MB, 0 = off)</label>
+          <input type="number" id="maint-agy-mb" min="0" step="5" value="20" />
+        </div>
+        <div class="settings-field">
+          <label for="maint-db-msgs">Max messages per project (0 = unlimited)</label>
+          <input type="number" id="maint-db-msgs" min="0" step="50" value="500" />
+        </div>
+        <div class="settings-field">
+          <label for="maint-cache-mb">Runtime cache limit (MB, 0 = off)</label>
+          <input type="number" id="maint-cache-mb" min="0" step="10" value="100" />
+          <div class="settings-hint">Only manages idle agy conversation compacts, oldest UI messages, and runtime/ caches. Never touches project source files.</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+          <button type="button" class="btn compact" id="btn-maint-save">Save</button>
+          <button type="button" class="btn compact" id="btn-maint-preview">Preview</button>
+          <button type="button" class="btn compact danger" id="btn-maint-run">Clean Now</button>
+        </div>
+        <div class="settings-hint" id="maint-result" style="margin-top:8px;display:none;"></div>
+      </div>
       <div class="section-head"><h2>🧹 Conversation</h2></div>
       <div class="card">
         <div class="settings-hint" id="chat-reset-hint" style="margin:0 0 8px;">Start a fresh agy conversation for the active project. Message history stays available.</div>
@@ -1920,6 +1949,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }} else if (tab === "settings") {{
         loadModelsList(false);
         loadGeminiFallbackSettings();
+        loadMaintenanceSettings();
       }} else if (tab === "usage") {{
         loadUsage();
       }} else if (tab === "new-project") {{
@@ -3163,6 +3193,66 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         if (err.message !== "Authentication required") toast(err.message);
       }}
     }};
+
+    function renderMaintenanceState(res) {{
+      const s = (res && res.settings) || {{}};
+      const u = (res && res.usage) || {{}};
+      const en = document.getElementById("maint-enabled");
+      const agyIn = document.getElementById("maint-agy-mb");
+      const dbIn = document.getElementById("maint-db-msgs");
+      const caIn = document.getElementById("maint-cache-mb");
+      const usageEl = document.getElementById("maint-usage");
+      if (en && typeof s.enabled === "boolean") en.checked = s.enabled;
+      if (agyIn && s.agy_compact_max_mb != null) agyIn.value = s.agy_compact_max_mb;
+      if (dbIn && s.db_messages_max_per_project != null) dbIn.value = s.db_messages_max_per_project;
+      if (caIn && s.runtime_cache_max_mb != null) caIn.value = s.runtime_cache_max_mb;
+      if (usageEl) {{
+        const agy = u.agy_conversations || {{}};
+        const db = u.database || {{}};
+        const ca = u.runtime_cache || {{}};
+        usageEl.textContent = `agy idle: ${{agy.total_mb ?? 0}} MB (${{agy.count ?? 0}}) · DB: ${{db.size_mb ?? 0}} MB (${{db.total_messages ?? 0}} msgs) · Cache: ${{ca.total_mb ?? 0}} MB (${{ca.file_count ?? 0}} files)`;
+      }}
+      const resEl = document.getElementById("maint-result");
+      if (resEl && res && res.result) {{
+        const r = res.result;
+        const label = r.dry_run ? "Preview" : "Cleaned";
+        resEl.style.display = "block";
+        resEl.textContent = `${{label}}: agy compact=${{(r.agy || {{}}).compacted ?? 0}} · DB msgs=${{(r.database || {{}}).deleted ?? 0}} · cache files=${{(r.runtime_cache || {{}}).deleted_files ?? 0}} (${{(r.runtime_cache || {{}}).freed_mb ?? 0}} MB)`;
+      }}
+    }}
+
+    window.loadMaintenanceSettings = async function() {{
+      try {{
+        const res = await apiFetch("/api/settings/maintenance");
+        renderMaintenanceState(res);
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }}
+    }};
+
+    async function submitMaintenance(action, successMsg) {{
+      const payload = {{
+        enabled: !!document.getElementById("maint-enabled")?.checked,
+        agy_compact_max_mb: Number(document.getElementById("maint-agy-mb")?.value || 0),
+        db_messages_max_per_project: Number(document.getElementById("maint-db-msgs")?.value || 0),
+        runtime_cache_max_mb: Number(document.getElementById("maint-cache-mb")?.value || 0),
+      }};
+      if (action) payload.action = action;
+      try {{
+        const res = await apiFetch("/api/settings/maintenance", {{
+          method: "POST",
+          body: JSON.stringify(payload),
+        }});
+        renderMaintenanceState(res);
+        if (successMsg) toast(successMsg);
+      }} catch (err) {{
+        toast(err.message || "Maintenance request failed");
+      }}
+    }}
+
+    document.getElementById("btn-maint-save")?.addEventListener("click", () => submitMaintenance("", "Maintenance settings saved"));
+    document.getElementById("btn-maint-preview")?.addEventListener("click", () => submitMaintenance("preview", "Preview ready"));
+    document.getElementById("btn-maint-run")?.addEventListener("click", () => submitMaintenance("run", "Maintenance completed"));
 
     async function updateGeminiFallback(payload, successMsg) {{
       try {{

@@ -54,6 +54,7 @@ from gateway.commands import (
 from gateway.config import COMPACT_TURN_REMINDER, Config
 from gateway.control_plane import ControlPlaneDB
 from gateway.core import GatewayCore, html_to_plain
+from gateway.maintenance import MaintenanceManager
 from gateway.quota_fallback import is_quota_exhausted_error
 from gateway.event_bus import EventBus
 from gateway.pairing import PairingManager
@@ -169,6 +170,13 @@ class AgyTelegramBot:
             on_restart_requested=self._spawn_detached_restart,
         )
         self.quota_fallback = self.core.quota_fallback
+        self.maintenance = MaintenanceManager(
+            config=config,
+            control_plane=self.control_plane,
+            runtime_dir=self._runtime_dir,
+            release_bridge_by_conv=self._release_idle_bridge_by_conv,
+            get_busy_conv_ids=self._get_busy_conversation_ids,
+        )
         self.core.set_on_quota_restored(self._on_quota_restored_notify)
         self.event_bus.add_listener(self._on_core_event)
         self.bus_server = BusServer(
@@ -360,6 +368,50 @@ class AgyTelegramBot:
             text=msg,
             reply_markup=build_schedule_receipt_keyboard(task.task_id),
         )
+
+    def _get_busy_conversation_ids(self) -> set[str]:
+        """Return conversation IDs belonging to currently busy projects."""
+        busy: set[str] = set()
+        for pkey in list(getattr(self.core, "_busy_projects", set())):
+            parts = str(pkey).split(":", 1)
+            if len(parts) != 2:
+                continue
+            try:
+                cid = int(parts[0])
+            except ValueError:
+                continue
+            pname = parts[1]
+            sess = self.session_manager.get_session(cid)
+            meta = (sess.projects or {}).get(pname) or {}
+            conv_id = str(meta.get("conversation_id") or "").strip()
+            if conv_id:
+                busy.add(conv_id)
+        return busy
+
+    async def _release_idle_bridge_by_conv(self, conv_id: str) -> bool:
+        """Stop an idle warm AgyBridge holding conv_id so `agy conversations compact` can proceed."""
+        if not conv_id or conv_id in self._get_busy_conversation_ids():
+            return False
+        stopped = False
+        for pkey, br in list(getattr(self.core, "_project_bridges", {}).items()):
+            if getattr(br, "current_conversation_id", None) == conv_id:
+                if pkey not in getattr(self.core, "_busy_projects", set()):
+                    try:
+                        await br.stop()
+                        stopped = True
+                    except Exception:
+                        pass
+        for cid, br in list(self.active_bridges.items()):
+            if getattr(br, "current_conversation_id", None) == conv_id:
+                sess = self.session_manager.get_session(cid)
+                pkey = self.core._project_key(cid, sess.active_project)
+                if pkey not in getattr(self.core, "_busy_projects", set()):
+                    try:
+                        await br.stop()
+                        stopped = True
+                    except Exception:
+                        pass
+        return stopped
 
     def _get_chat_lock(self, chat_id: int) -> asyncio.Lock:
         """Return per-chat asyncio lock serializing busy checks and prompt admission."""
@@ -708,6 +760,7 @@ class AgyTelegramBot:
         if getattr(self.config, "scheduler_enabled", True):
             self.scheduler.start(self._execute_scheduled_task)
         self.core.start_quota_monitor()
+        self.maintenance.start()
 
         self._sync_control_plane_projects()
         if getattr(self.config, "bus_enabled", True):
@@ -757,6 +810,7 @@ class AgyTelegramBot:
                     logger.warning("Error fetching Telegram updates (attempt %d): %s. Retrying in %ds...", consecutive_errors, e, wait_time)
                     await asyncio.sleep(wait_time)
         finally:
+            await self.maintenance.stop()
             await self.core.stop_quota_monitor()
             await self.web_ui.stop()
             await self.bus_server.stop()
@@ -765,6 +819,7 @@ class AgyTelegramBot:
     async def stop(self) -> None:
         """Gracefully stop the bot runner and interrupt active agy processes."""
         self.running = False
+        await self.maintenance.stop()
         await self.core.stop_quota_monitor()
         await self.web_ui.stop()
         await self.bus_server.stop()

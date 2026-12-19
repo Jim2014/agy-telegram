@@ -324,6 +324,8 @@ class WebUIServer:
         app.router.add_post("/api/settings/project-roots", self._handle_set_project_roots)
         app.router.add_get("/api/settings/gemini-fallback", self._handle_get_gemini_fallback)
         app.router.add_post("/api/settings/gemini-fallback", self._handle_set_gemini_fallback)
+        app.router.add_get("/api/settings/maintenance", self._handle_get_maintenance)
+        app.router.add_post("/api/settings/maintenance", self._handle_set_maintenance)
         app.router.add_get("/api/fs/dirs", self._handle_fs_dirs)
         return app
 
@@ -2051,3 +2053,45 @@ class WebUIServer:
             "status": qf.get_public_status(),
             "available_models": AVAILABLE_FALLBACK_MODELS,
         })
+
+    async def _handle_get_maintenance(self, request: web.Request) -> web.Response:
+        """Return storage maintenance settings and live usage across agy/DB/runtime caches."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        mgr = getattr(self.bot, "maintenance", None)
+        if mgr is None:
+            return web.json_response({"ok": False, "error": "maintenance not initialized"}, status=500)
+        status = await mgr.get_status()
+        return web.json_response({"ok": True, **status})
+
+    async def _handle_set_maintenance(self, request: web.Request) -> web.Response:
+        """Save maintenance settings, or preview/execute a cleanup pass."""
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        mgr = getattr(self.bot, "maintenance", None)
+        if mgr is None:
+            return web.json_response({"ok": False, "error": "maintenance not initialized"}, status=500)
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "invalid json"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"ok": False, "error": "invalid body"}, status=400)
+
+        try:
+            if any(k in body for k in ("enabled", "agy_compact_max_mb", "db_messages_max_per_project", "runtime_cache_max_mb", "agy_compact_idle_seconds")):
+                mgr.update_settings(body)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+        action = str(body.get("action") or "").strip().lower()
+        result: Optional[Dict[str, Any]] = None
+        if action == "preview":
+            result = await mgr.run_once(dry_run=True)
+        elif action == "run":
+            result = await mgr.run_once(dry_run=False)
+
+        status = await mgr.get_status()
+        return web.json_response({"ok": True, "result": result, **status})

@@ -794,6 +794,70 @@ class ControlPlaneDB:
         items = [self._row_to_message(r) for r in reversed(rows)]
         return items
 
+    def get_message_stats(self) -> Dict[str, Any]:
+        """Return total row count, per-project counts, and SQLite file size in bytes."""
+        with self._connect() as conn:
+            total = int(conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0])
+            per_project: Dict[str, int] = {}
+            for r in conn.execute("SELECT project, COUNT(*) AS cnt FROM messages GROUP BY project ORDER BY cnt DESC"):
+                per_project[str(r["project"])] = int(r["cnt"])
+        try:
+            db_bytes = self.db_path.stat().st_size if self.db_path.is_file() else 0
+        except OSError:
+            db_bytes = 0
+        return {
+            "total_messages": total,
+            "db_size_bytes": db_bytes,
+            "per_project": per_project,
+        }
+
+    def prune_messages_per_project(
+        self,
+        max_per_project: int,
+        dry_run: bool = False,
+    ) -> Dict[str, Any]:
+        """Prune oldest chat messages beyond max_per_project for each project.
+
+        Does not touch agy conversation files or active session state.
+        Setting max_per_project <= 0 disables pruning.
+        """
+        cap = int(max_per_project or 0)
+        if cap <= 0:
+            return {"deleted": 0, "per_project": {}, "dry_run": bool(dry_run)}
+
+        deleted_by_project: Dict[str, int] = {}
+        total_deleted = 0
+        with self._connect() as conn:
+            projects = [str(r[0]) for r in conn.execute("SELECT DISTINCT project FROM messages").fetchall()]
+            for proj in projects:
+                cnt = int(conn.execute("SELECT COUNT(*) FROM messages WHERE project = ?", (proj,)).fetchone()[0])
+                excess = cnt - cap
+                if excess <= 0:
+                    continue
+                deleted_by_project[proj] = excess
+                total_deleted += excess
+                if not dry_run:
+                    conn.execute(
+                        """
+                        DELETE FROM messages
+                        WHERE project = ? AND id NOT IN (
+                            SELECT id FROM messages WHERE project = ? ORDER BY id DESC LIMIT ?
+                        )
+                        """,
+                        (proj, proj, cap),
+                    )
+        if total_deleted > 0 and not dry_run:
+            try:
+                with self._connect() as conn:
+                    conn.execute("VACUUM")
+            except Exception as e:
+                logger.debug("SQLite VACUUM after prune skipped: %s", e)
+        return {
+            "deleted": total_deleted,
+            "per_project": deleted_by_project,
+            "dry_run": bool(dry_run),
+        }
+
     def migrate_legacy_chat_history(self, json_path: str | Path) -> int:
         """One-time import of legacy web_chat_history.json entries into SQLite messages."""
         legacy = Path(json_path).expanduser()

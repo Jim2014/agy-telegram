@@ -337,6 +337,13 @@ BUS_RATE_LIMIT_PER_HOUR=20
 # Streaming edit throttle interval in seconds (default: 1.0)
 STREAM_THROTTLE_SECONDS=1.0
 
+# Size-based storage maintenance (Settings -> Storage & Maintenance; set 0 to disable a rule)
+AUTO_MAINTENANCE_ENABLED=true
+AGY_COMPACT_MAX_MB=20
+AGY_COMPACT_IDLE_SECONDS=1800
+DB_MESSAGES_MAX_PER_PROJECT=500
+RUNTIME_CACHE_MAX_MB=100
+
 # Subprocess timeout in seconds (default: 300)
 AGY_TIMEOUT_SECONDS=300
 
@@ -544,6 +551,7 @@ Each Python module is single-purpose and supports standalone CLI verification:
 - `gateway/message_formatter.py` (`python -m gateway.message_formatter`): Markdown-to-Telegram-HTML conversion, protocol block extractors (`[AGY_FILE]`, `[AGY_ACTIONS]`, `[AGY_VOICE]`), spoken summary distillation, and standalone HTML report generation.
 - `gateway/agy_bridge.py` (`python -m gateway.agy_bridge "<prompt>"`): Asynchronous `agy` subprocess manager, `stream-json` bidirectional streaming, keep-alive process pooling, follow-up prompt deduplication, `--settings` injection, and steering injection.
 - `gateway/quota_fallback.py` (`python -m gateway.quota_fallback`): Persistent (`0600`) Gemini API Key fallback manager (`runtime/gemini_fallback.json`), O(1) execution override routing (`agy --settings '{"modelProvider":"gemini"}'`), 5-hour/weekly quota exhaustion & reset monitoring, `Force API Key` testing toggle, and per-model token/estimated-USD spend tracking.
+- `gateway/maintenance.py` (`python -m gateway.maintenance --status|--dry-run|--run`): Lightweight size-based storage maintenance (configurable in Web UI `Settings -> Storage & Maintenance` and `.env`). Compacts idle `agy` conversations `>= AGY_COMPACT_MAX_MB` (default `20 MB`, releasing idle bridges first), caps UI SQLite `messages` per project at `DB_MESSAGES_MAX_PER_PROJECT` (default `500`), and evicts oldest `runtime/{voice,documents,artifacts}` caches above `RUNTIME_CACHE_MAX_MB` (default `100 MB`).
 - `gateway/ipc_router.py` (`python -m gateway.ipc_router`): Cross-project `[AGY_IPC]` message parsing (with optional `mode="session|ephemeral"`), `IPCRateLimiter` (per-trace, unordered pair sliding window, and global hourly caps), Request-Reply envelopes, cycle/max-hop guardrails, and auto-rotated `runtime/ipc.log` + `runtime/traces.jsonl` span logging.
 - `gateway/scheduler.py` (`python -m gateway.scheduler --self-test`): Proactive interval/5-field cron & `HEARTBEAT_OK` task scheduler with overlap guards and `0600` persistence (`runtime/schedules.json`).
 - `gateway/control_plane.py` (`python -m gateway.control_plane --help`): SQLite Control Plane (`runtime/control_plane.db`, `0600`) tracking project lifecycle (`active`/`paused`/`stopped`), `isolated`/`mesh` modes, live heartbeats, scheduled runs, event logs, canonical shared `messages`, and `.agents/rules/agy-bus.md` rule installation.

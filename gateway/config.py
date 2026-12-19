@@ -174,6 +174,11 @@ class Config:
     gemini_fallback_enabled: bool = False
     gemini_fallback_model: str = "gemini-4-hydrogen-medium"
     gemini_fallback_file: str = "runtime/gemini_fallback.json"
+    auto_maintenance_enabled: bool = True
+    agy_compact_max_mb: int = 20
+    agy_compact_idle_seconds: int = 1800
+    db_messages_max_per_project: int = 500
+    runtime_cache_max_mb: int = 100
 
     @classmethod
     def load(cls, env_path: str | Path | None = None) -> Config:
@@ -357,6 +362,25 @@ class Config:
             os.getenv("GEMINI_FALLBACK_MODEL", "gemini-4-hydrogen-medium").strip() or "gemini-4-hydrogen-medium"
         )
         gemini_fallback_file = os.getenv("GEMINI_FALLBACK_FILE", "runtime/gemini_fallback.json").strip() or "runtime/gemini_fallback.json"
+        auto_maintenance_enabled = (
+            os.getenv("AUTO_MAINTENANCE_ENABLED", "true").strip().lower() in ("true", "1", "yes")
+        )
+        try:
+            agy_compact_max_mb = max(0, int(os.getenv("AGY_COMPACT_MAX_MB", "20")))
+        except ValueError:
+            agy_compact_max_mb = 20
+        try:
+            agy_compact_idle_seconds = max(0, int(os.getenv("AGY_COMPACT_IDLE_SECONDS", "1800")))
+        except ValueError:
+            agy_compact_idle_seconds = 1800
+        try:
+            db_messages_max_per_project = max(0, int(os.getenv("DB_MESSAGES_MAX_PER_PROJECT", "500")))
+        except ValueError:
+            db_messages_max_per_project = 500
+        try:
+            runtime_cache_max_mb = max(0, int(os.getenv("RUNTIME_CACHE_MAX_MB", "100")))
+        except ValueError:
+            runtime_cache_max_mb = 100
 
         return cls(
             bot_token=bot_token,
@@ -412,6 +436,11 @@ class Config:
             gemini_fallback_enabled=gemini_fallback_enabled,
             gemini_fallback_model=gemini_fallback_model,
             gemini_fallback_file=gemini_fallback_file,
+            auto_maintenance_enabled=auto_maintenance_enabled,
+            agy_compact_max_mb=agy_compact_max_mb,
+            agy_compact_idle_seconds=agy_compact_idle_seconds,
+            db_messages_max_per_project=db_messages_max_per_project,
+            runtime_cache_max_mb=runtime_cache_max_mb,
         )
 
     def is_token_valid(self) -> bool:

@@ -226,3 +226,28 @@ def test_ipc_guardrail_config_defaults_and_overrides(tmp_path):
     assert cfg.ipc_busy_wait_seconds == 45
     assert cfg.ipc_timeout_seconds == 180
 
+
+def test_maintenance_config_defaults_and_overrides(tmp_path):
+    default_cfg = Config()
+    assert default_cfg.auto_maintenance_enabled is True
+    assert default_cfg.agy_compact_max_mb == 20
+    assert default_cfg.agy_compact_idle_seconds == 1800
+    assert default_cfg.db_messages_max_per_project == 500
+    assert default_cfg.runtime_cache_max_mb == 100
+
+    env_file = tmp_path / ".maint.env"
+    env_file.write_text(
+        "BOT_TOKEN=123456789:ABCdefGHIjklMNOpqrsTUVwxyz\n"
+        "AUTO_MAINTENANCE_ENABLED=false\n"
+        "AGY_COMPACT_MAX_MB=30\n"
+        "AGY_COMPACT_IDLE_SECONDS=3600\n"
+        "DB_MESSAGES_MAX_PER_PROJECT=250\n"
+        "RUNTIME_CACHE_MAX_MB=80\n"
+    )
+    cfg = Config.load(env_path=env_file)
+    assert cfg.auto_maintenance_enabled is False
+    assert cfg.agy_compact_max_mb == 30
+    assert cfg.agy_compact_idle_seconds == 3600
+    assert cfg.db_messages_max_per_project == 250
+    assert cfg.runtime_cache_max_mb == 80
+
