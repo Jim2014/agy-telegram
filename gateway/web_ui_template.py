@@ -1429,8 +1429,14 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           <div class="settings-hint" id="gemini-fb-key-hint">Saved securely on disk (0600). Auto-switches back when subscription resets.</div>
         </div>
         <div class="settings-field" style="margin-bottom:0;">
-          <label for="gemini-fb-model">Fallback Model</label>
-          <select id="gemini-fb-model"></select>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+            <label for="gemini-fb-model-base" style="margin:0;">Fallback Model &amp; Reasoning Effort</label>
+            <button type="button" class="btn compact" id="btn-gemini-fb-refresh-models" title="Re-read live Gemini models from agy CLI">🔄 Refresh</button>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <select id="gemini-fb-model-base" style="flex:2;"></select>
+            <select id="gemini-fb-model-effort" style="flex:1;"></select>
+          </div>
         </div>
         <div id="gemini-fb-actions" style="margin-top:10px;display:none;">
           <button type="button" class="btn compact" id="btn-gemini-fb-check">🔄 Check Quota &amp; Switch Back</button>
@@ -3380,20 +3386,78 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
     }}
 
-    function renderGeminiFallbackState(st, models) {{
+    let geminiFbModelGroups = [];
+
+    function _splitFallbackModelId(modelId) {{
+      const raw = String(modelId || "").trim();
+      for (const eff of ["xhigh", "medium", "high", "low"]) {{
+        const suf = "-" + eff;
+        if (raw.toLowerCase().endsWith(suf)) {{
+          return {{ base: raw.slice(0, -suf.length), effort: eff }};
+        }}
+      }}
+      return {{ base: raw, effort: "" }};
+    }}
+
+    function _effortLabel(eff) {{
+      const map = {{ low: "Low", medium: "Medium", high: "High", xhigh: "XHigh" }};
+      return map[String(eff || "").toLowerCase()] || eff;
+    }}
+
+    function _syncFallbackEffortOptions(preferredEffort) {{
+      const baseEl = document.getElementById("gemini-fb-model-base");
+      const effEl = document.getElementById("gemini-fb-model-effort");
+      if (!baseEl || !effEl) return;
+      const grp = geminiFbModelGroups.find((g) => g.id === baseEl.value);
+      const efforts = (grp && Array.isArray(grp.efforts) && grp.efforts.length)
+        ? grp.efforts
+        : ["low", "medium", "high"];
+      effEl.innerHTML = efforts.map((e) => `<option value="${{esc(e)}}">${{esc(_effortLabel(e))}}</option>`).join("");
+      if (preferredEffort && efforts.includes(preferredEffort)) {{
+        effEl.value = preferredEffort;
+      }} else if (efforts.includes("medium")) {{
+        effEl.value = "medium";
+      }} else {{
+        effEl.value = efforts[0];
+      }}
+    }}
+
+    function renderGeminiFallbackState(st, models, modelGroups) {{
       if (!st) return;
       const enEl = document.getElementById("gemini-fb-enabled");
       const forceEl = document.getElementById("gemini-fb-force");
       const keyEl = document.getElementById("gemini-fb-key");
-      const modelEl = document.getElementById("gemini-fb-model");
+      const baseEl = document.getElementById("gemini-fb-model-base");
+      const effEl = document.getElementById("gemini-fb-model-effort");
       const statusEl = document.getElementById("gemini-fb-status");
       const actEl = document.getElementById("gemini-fb-actions");
       if (enEl) enEl.checked = !!st.enabled;
       if (forceEl) forceEl.checked = !!st.force_api_key;
       if (keyEl) keyEl.placeholder = st.has_api_key ? `Saved: ${{st.api_key_masked}} (enter new key to replace)` : "AIza...";
-      if (modelEl && Array.isArray(models) && models.length) {{
-        modelEl.innerHTML = models.map((m) => `<option value="${{esc(m.id)}}">${{esc(m.name)}} (${{esc(m.desc)}})</option>`).join("");
-        modelEl.value = st.fallback_model || "gemini-4-hydrogen-medium";
+
+      if (Array.isArray(modelGroups) && modelGroups.length) {{
+        geminiFbModelGroups = modelGroups;
+      }} else if (Array.isArray(models) && models.length) {{
+        const map = new Map();
+        for (const m of models) {{
+          const {{ base, effort }} = _splitFallbackModelId(m.id);
+          if (!base) continue;
+          if (!map.has(base)) {{
+            const cleanName = String(m.name || base).replace(/\\s*\\((Low|Medium|High|XHigh|Thinking)\\)$/i, "").trim();
+            map.set(base, {{ id: base, name: cleanName || base, efforts: [] }});
+          }}
+          const entry = map.get(base);
+          if (effort && !entry.efforts.includes(effort)) entry.efforts.push(effort);
+        }}
+        geminiFbModelGroups = Array.from(map.values());
+      }}
+
+      if (baseEl && effEl && geminiFbModelGroups.length) {{
+        const {{ base, effort }} = _splitFallbackModelId(st.fallback_model || "gemini-4-hydrogen-medium");
+        baseEl.innerHTML = geminiFbModelGroups.map((g) => `<option value="${{esc(g.id)}}">${{esc(g.name)}}</option>`).join("");
+        const hasBase = geminiFbModelGroups.some((g) => g.id === base);
+        baseEl.value = hasBase ? base : geminiFbModelGroups[0].id;
+        _syncFallbackEffortOptions(effort);
       }}
       if (statusEl) {{
         const modeTxt = (st.force_api_key && st.has_api_key)
@@ -3408,10 +3472,12 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       if (actEl) actEl.style.display = st.active_fallback ? "block" : "none";
     }}
 
-    window.loadGeminiFallbackSettings = async function() {{
+    window.loadGeminiFallbackSettings = async function(forceRefresh) {{
       try {{
-        const res = await apiFetch("/api/settings/gemini-fallback");
-        renderGeminiFallbackState(res.status, res.available_models);
+        const url = forceRefresh ? "/api/settings/gemini-fallback?refresh=1" : "/api/settings/gemini-fallback";
+        const res = await apiFetch(url);
+        renderGeminiFallbackState(res.status, res.available_models, res.model_groups);
+        if (forceRefresh) toast("Refreshed live Gemini models");
       }} catch (err) {{
         if (err.message !== "Authentication required") toast(err.message);
       }}
@@ -3483,11 +3549,21 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           method: "POST",
           body: JSON.stringify(payload),
         }});
-        renderGeminiFallbackState(res.status, res.available_models);
+        renderGeminiFallbackState(res.status, res.available_models, res.model_groups);
         if (successMsg) toast(successMsg);
       }} catch (err) {{
         if (err.message !== "Authentication required") toast(err.message);
       }}
+    }}
+
+    function _saveSelectedFallbackModel() {{
+      const baseEl = document.getElementById("gemini-fb-model-base");
+      const effEl = document.getElementById("gemini-fb-model-effort");
+      if (!baseEl || !effEl) return;
+      const base = baseEl.value;
+      const eff = effEl.value;
+      const combined = eff ? `${{base}}-${{eff}}` : base;
+      updateGeminiFallback({{ fallback_model: combined }}, "Fallback model: " + combined);
     }}
 
     document.getElementById("gemini-fb-enabled").addEventListener("change", (e) => {{
@@ -3506,8 +3582,16 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       keyInput.value = "";
       updateGeminiFallback({{ api_key: val }}, "Gemini API Key saved");
     }});
-    document.getElementById("gemini-fb-model").addEventListener("change", (e) => {{
-      updateGeminiFallback({{ fallback_model: e.target.value }}, "Fallback model: " + e.target.value);
+    document.getElementById("gemini-fb-model-base").addEventListener("change", () => {{
+      const prevEff = document.getElementById("gemini-fb-model-effort")?.value || "";
+      _syncFallbackEffortOptions(prevEff);
+      _saveSelectedFallbackModel();
+    }});
+    document.getElementById("gemini-fb-model-effort").addEventListener("change", () => {{
+      _saveSelectedFallbackModel();
+    }});
+    document.getElementById("btn-gemini-fb-refresh-models").addEventListener("click", () => {{
+      window.loadGeminiFallbackSettings(true);
     }});
     document.getElementById("btn-gemini-fb-check").addEventListener("click", () => {{
       updateGeminiFallback({{ action: "check_quota" }}, "Checked subscription quota");
@@ -3530,79 +3614,6 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         if (err.message !== "Authentication required") toast(err.message);
       }}
     }}
-
-    function renderGeminiFallbackState(st, models) {{
-      if (!st) return;
-      const enEl = document.getElementById("gemini-fb-enabled");
-      const forceEl = document.getElementById("gemini-fb-force");
-      const keyEl = document.getElementById("gemini-fb-key");
-      const modelEl = document.getElementById("gemini-fb-model");
-      const statusEl = document.getElementById("gemini-fb-status");
-      const actEl = document.getElementById("gemini-fb-actions");
-      if (enEl) enEl.checked = !!st.enabled;
-      if (forceEl) forceEl.checked = !!st.force_api_key;
-      if (keyEl) keyEl.placeholder = st.has_api_key ? `Saved: ${{st.api_key_masked}} (enter new key to replace)` : "AIza...";
-      if (modelEl && Array.isArray(models) && models.length) {{
-        modelEl.innerHTML = models.map((m) => `<option value="${{esc(m.id)}}">${{esc(m.name)}} (${{esc(m.desc)}})</option>`).join("");
-        modelEl.value = st.fallback_model || "gemini-4-hydrogen-medium";
-      }}
-      if (statusEl) {{
-        const modeTxt = (st.force_api_key && st.has_api_key)
-          ? "🧪 Forced API Key Mode (Testing)"
-          : (st.active_fallback
-            ? `🟡 Active Fallback (since quota exhausted${{st.reset_at_iso ? ", resets " + st.reset_at_iso : ""}})`
-            : (st.enabled ? "💎 Standby (AGY Subscription Active)" : "⚪ Disabled"));
-        const u = st.api_usage || {{}};
-        const cost = Number(u.estimated_cost_usd || 0).toFixed(4);
-        statusEl.textContent = `${{modeTxt}} · API usage: ${{u.total_turns ?? 0}} turns, ~$$${{cost}} USD`;
-      }}
-      if (actEl) actEl.style.display = st.active_fallback ? "block" : "none";
-    }}
-
-    window.loadGeminiFallbackSettings = async function() {{
-      try {{
-        const res = await apiFetch("/api/settings/gemini-fallback");
-        renderGeminiFallbackState(res.status, res.available_models);
-      }} catch (err) {{
-        if (err.message !== "Authentication required") toast(err.message);
-      }}
-    }};
-
-    async function updateGeminiFallback(payload, successMsg) {{
-      try {{
-        const res = await apiFetch("/api/settings/gemini-fallback", {{
-          method: "POST",
-          body: JSON.stringify(payload),
-        }});
-        renderGeminiFallbackState(res.status, res.available_models);
-        if (successMsg) toast(successMsg);
-      }} catch (err) {{
-        if (err.message !== "Authentication required") toast(err.message);
-      }}
-    }}
-
-    document.getElementById("gemini-fb-enabled").addEventListener("change", (e) => {{
-      updateGeminiFallback({{ enabled: e.target.checked }}, e.target.checked ? "Gemini API fallback enabled" : "Gemini API fallback disabled");
-    }});
-    document.getElementById("gemini-fb-force").addEventListener("change", (e) => {{
-      updateGeminiFallback({{ force_api_key: e.target.checked }}, e.target.checked ? "Force API Key: ON" : "Force API Key: OFF");
-    }});
-    document.getElementById("btn-gemini-fb-save").addEventListener("click", () => {{
-      const keyInput = document.getElementById("gemini-fb-key");
-      const val = (keyInput.value || "").trim();
-      if (!val) {{
-        toast("Please enter a Gemini API Key first");
-        return;
-      }}
-      keyInput.value = "";
-      updateGeminiFallback({{ api_key: val }}, "Gemini API Key saved");
-    }});
-    document.getElementById("gemini-fb-model").addEventListener("change", (e) => {{
-      updateGeminiFallback({{ fallback_model: e.target.value }}, "Fallback model: " + e.target.value);
-    }});
-    document.getElementById("btn-gemini-fb-check").addEventListener("click", () => {{
-      updateGeminiFallback({{ action: "check_quota" }}, "Checked subscription quota");
-    }});
 
     document.getElementById("menu-model-select").addEventListener("change", (e) => {{
       updateSessionSettings({{ model: e.target.value || "" }}, "Model: " + (e.target.value || "default"));

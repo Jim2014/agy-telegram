@@ -2072,10 +2072,19 @@ class WebUIServer:
         qf = getattr(self.bot, "quota_fallback", None)
         if qf is None:
             return web.json_response({"ok": False, "error": "quota_fallback not initialized"}, status=500)
+        from gateway.ui_keyboards import fetch_agy_gemini_fallback_models
+
+        force_refresh = str(request.query.get("refresh") or "").strip().lower() in ("1", "true", "yes")
+        agy_bin = str(getattr(getattr(self.bot, "config", None), "agy_bin", "") or "") or None
+        available_models, model_groups = await fetch_agy_gemini_fallback_models(
+            agy_bin=agy_bin,
+            force_refresh=force_refresh,
+        )
         return web.json_response({
             "ok": True,
             "status": qf.get_public_status(),
-            "available_models": AVAILABLE_FALLBACK_MODELS,
+            "available_models": available_models,
+            "model_groups": model_groups,
         })
 
     async def _handle_set_gemini_fallback(self, request: web.Request) -> web.Response:
@@ -2116,10 +2125,15 @@ class WebUIServer:
             if core is not None:
                 await qf.check_and_sync_quota(core._fetch_agy_usage_json)
 
+        from gateway.ui_keyboards import fetch_agy_gemini_fallback_models
+
+        agy_bin = str(getattr(getattr(self.bot, "config", None), "agy_bin", "") or "") or None
+        available_models, model_groups = await fetch_agy_gemini_fallback_models(agy_bin=agy_bin)
         return web.json_response({
             "ok": True,
             "status": qf.get_public_status(),
-            "available_models": AVAILABLE_FALLBACK_MODELS,
+            "available_models": available_models,
+            "model_groups": model_groups,
         })
 
     async def _handle_get_maintenance(self, request: web.Request) -> web.Response:

@@ -26,24 +26,72 @@ DEFAULT_FALLBACK_STATE_FILE = "runtime/gemini_fallback.json"
 DEFAULT_FALLBACK_MODEL = "gemini-4-hydrogen-medium"
 
 AVAILABLE_FALLBACK_MODELS: List[Dict[str, str]] = [
-    {"id": "gemini-4-hydrogen-medium", "name": "Gemini 4 Hydrogen (Medium)", "desc": "Balanced speed & reasoning (Default)"},
-    {"id": "gemini-4-hydrogen-high", "name": "Gemini 4 Hydrogen (High)", "desc": "Deep reasoning"},
-    {"id": "gemini-4-neon-medium", "name": "Gemini 4 Neon (Medium)", "desc": "Fast & lightweight"},
-    {"id": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)", "desc": "Fast with higher reasoning"},
-    {"id": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon (Medium)", "desc": "Capable general-purpose"},
-    {"id": "gemini-4-carbon-high", "name": "Gemini 4 Carbon (High)", "desc": "Heavyweight reasoning"},
+    {"id": "gemini-4-hydrogen-medium", "name": "Gemini Hydrogen (Medium)", "desc": "Balanced speed & reasoning (Default)"},
+    {"id": "gemini-4-hydrogen-high", "name": "Gemini Hydrogen (High)", "desc": "Deep reasoning"},
+    {"id": "gemini-4-neon-medium", "name": "Gemini Neon (Medium)", "desc": "Fast & lightweight"},
+    {"id": "gemini-4-neon-high", "name": "Gemini Neon (High)", "desc": "Fast with higher reasoning"},
+    {"id": "gemini-helium-medium", "name": "Gemini Helium (Medium)", "desc": "Balanced Helium reasoning"},
+    {"id": "gemini-helium-high", "name": "Gemini Helium (High)", "desc": "Deep Helium reasoning"},
+    {"id": "gemini-4-carbon-medium", "name": "Gemini Carbon (Medium)", "desc": "Capable general-purpose"},
+    {"id": "gemini-4-carbon-high", "name": "Gemini Carbon (High)", "desc": "Heavyweight reasoning"},
 ]
+
+FALLBACK_EFFORT_ORDER: Tuple[str, ...] = ("low", "medium", "high", "xhigh")
 
 # Approximate Gemini Developer API pricing in USD per 1,000,000 tokens
 # Used to compute estimated spend from observed token counts.
 GEMINI_PRICING_PER_1M: Dict[str, Tuple[float, float]] = {
     "gemini-4-neon": (0.30, 2.50),
+    "gemini-helium": (0.75, 5.00),
     "gemini-4-hydrogen": (0.75, 5.00),
     "gemini-4-carbon": (1.25, 10.00),
     "gemini-2.5-flash": (0.30, 2.50),
     "gemini-2.5-pro": (1.25, 10.00),
     "gemini-2.5-flash-lite": (0.10, 0.40),
 }
+
+
+def split_fallback_model_id(model_id: str) -> Tuple[str, str]:
+    """Split a full fallback model ID (e.g. 'gemini-helium-high') into (base_id, effort)."""
+    raw = (model_id or "").strip()
+    if not raw:
+        return ("", "")
+    for eff in ("xhigh", "medium", "high", "low"):
+        suffix = f"-{eff}"
+        if raw.lower().endswith(suffix):
+            return (raw[: -len(suffix)], eff)
+    return (raw, "")
+
+
+def group_fallback_models_from_flat(models: List[Dict[str, str]]) -> List[Dict[str, Any]]:
+    """Group flat fallback model entries into base models with supported reasoning efforts."""
+    grouped: Dict[str, Dict[str, Any]] = {}
+    order: List[str] = []
+    for m in models or []:
+        mid = str(m.get("id") or "").strip()
+        if not mid:
+            continue
+        base_id, effort = split_fallback_model_id(mid)
+        if not base_id:
+            continue
+        if base_id not in grouped:
+            raw_name = str(m.get("name") or base_id).strip()
+            clean_name = raw_name
+            for tag in (" (Low)", " (Medium)", " (High)", " (XHigh)"):
+                if clean_name.endswith(tag):
+                    clean_name = clean_name[: -len(tag)].strip()
+                    break
+            grouped[base_id] = {"id": base_id, "name": clean_name or base_id, "efforts": []}
+            order.append(base_id)
+        if effort and effort not in grouped[base_id]["efforts"]:
+            grouped[base_id]["efforts"].append(effort)
+    rank = {e: idx for idx, e in enumerate(FALLBACK_EFFORT_ORDER)}
+    result: List[Dict[str, Any]] = []
+    for bid in order:
+        entry = grouped[bid]
+        entry["efforts"].sort(key=lambda e: rank.get(e, 99))
+        result.append(entry)
+    return result
 DEFAULT_PRICING_PER_1M: Tuple[float, float] = (0.75, 5.00)
 
 _QUOTA_ERROR_MARKERS = (

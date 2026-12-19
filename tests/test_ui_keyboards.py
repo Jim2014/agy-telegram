@@ -93,6 +93,38 @@ claude-opus-5-5-high\tClaude Opus 5.5 (High)
     assert markup["inline_keyboard"][-1][0]["text"] == "⚡ Effort"
 
 
+def test_parse_agy_gemini_fallback_models_groups_helium_and_neon():
+    from gateway.ui_keyboards import parse_agy_gemini_fallback_models
+
+    raw_output = """Fetching available models...
+gemini-4-neon-high\tGemini Neon (High)
+gemini-4-neon-xhigh\tGemini Neon (XHigh)
+gemini-4-neon-medium\tGemini Neon (Medium)
+gemini-4-neon-low\tGemini Neon (Low)
+gemini-helium-high\tGemini Helium (High)
+gemini-helium-medium\tGemini Helium (Medium)
+gemini-helium-low\tGemini Helium (Low)
+gemini-4-carbon-high\tGemini Carbon (High)
+gemini-4-carbon-medium\tGemini Carbon (Medium)
+gemini-pro-orchestrator-neon\tOrchestrator (Neon)
+claude-opus-5-5-high\tClaude Opus 5.5 (High)
+"""
+    flat, groups = parse_agy_gemini_fallback_models(raw_output)
+    flat_ids = [m["id"] for m in flat]
+    assert "gemini-helium-high" in flat_ids
+    assert "gemini-4-neon-xhigh" in flat_ids
+    assert "gemini-pro-orchestrator-neon" not in flat_ids
+    assert "claude-opus-5-5-high" not in flat_ids
+
+    by_base = {g["id"]: g for g in groups}
+    assert list(by_base.keys()) == ["gemini-4-neon", "gemini-helium", "gemini-4-carbon"]
+    assert by_base["gemini-4-neon"]["name"] == "Gemini Neon"
+    assert by_base["gemini-4-neon"]["efforts"] == ["low", "medium", "high", "xhigh"]
+    assert by_base["gemini-helium"]["name"] == "Gemini Helium"
+    assert by_base["gemini-helium"]["efforts"] == ["low", "medium", "high"]
+    assert by_base["gemini-4-carbon"]["efforts"] == ["medium", "high"]
+
+
 @pytest.mark.asyncio
 async def test_fetch_agy_models_fallback():
     from gateway.ui_keyboards import fetch_agy_models, DEFAULT_STATIC_MODELS

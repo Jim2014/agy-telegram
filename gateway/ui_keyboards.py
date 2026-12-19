@@ -242,6 +242,104 @@ DEFAULT_STATIC_MODELS: List[Dict[str, Any]] = [
 
 _CACHED_MODELS: Optional[List[Dict[str, Any]]] = None
 _CACHED_MODELS_EXPIRY: float = 0.0
+_CACHED_GEMINI_FB_MODELS: Optional[Tuple[List[Dict[str, str]], List[Dict[str, Any]]]] = None
+_CACHED_GEMINI_FB_EXPIRY: float = 0.0
+
+
+def parse_agy_gemini_fallback_models(output: str) -> Tuple[List[Dict[str, str]], List[Dict[str, Any]]]:
+    """Parse 'agy models' stdout into Gemini API fallback flat list and base-model+effort groups.
+
+    Only includes Gemini models with reasoning effort variants (excludes orchestrators and non-Gemini models).
+    """
+    from gateway.quota_fallback import FALLBACK_EFFORT_ORDER, split_fallback_model_id
+
+    flat: List[Dict[str, str]] = []
+    seen_ids: Set[str] = set()
+    groups_map: Dict[str, Dict[str, Any]] = {}
+    group_order: List[str] = []
+
+    for line in (output or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("Fetching") or line.startswith("Usage:") or line.startswith("List"):
+            continue
+        parts = line.split("\t")
+        if not parts or not parts[0].strip():
+            continue
+        raw_id = parts[0].strip()
+        low_id = raw_id.lower()
+        if not low_id.startswith("gemini-") or "orchestrator" in low_id:
+            continue
+        raw_name = parts[1].strip() if len(parts) > 1 else raw_id
+        base_id, effort = split_fallback_model_id(raw_id)
+        if not base_id or not effort:
+            continue
+        if raw_id in seen_ids:
+            continue
+        seen_ids.add(raw_id)
+        clean_base_name = re.sub(r"\s*\((Low|Medium|High|XHigh|Thinking)\)", "", raw_name, flags=re.IGNORECASE).strip()
+        if not clean_base_name:
+            clean_base_name = " ".join(w.capitalize() for w in base_id.split("-"))
+        flat.append({
+            "id": raw_id,
+            "name": raw_name,
+            "desc": f"Effort: {effort}",
+        })
+        if base_id not in groups_map:
+            groups_map[base_id] = {"id": base_id, "name": clean_base_name, "efforts": []}
+            group_order.append(base_id)
+        if effort not in groups_map[base_id]["efforts"]:
+            groups_map[base_id]["efforts"].append(effort)
+
+    rank = {e: idx for idx, e in enumerate(FALLBACK_EFFORT_ORDER)}
+    groups: List[Dict[str, Any]] = []
+    for bid in group_order:
+        entry = groups_map[bid]
+        entry["efforts"].sort(key=lambda e: rank.get(e, 99))
+        groups.append(entry)
+
+    return flat, groups
+
+
+async def fetch_agy_gemini_fallback_models(
+    agy_bin: Optional[str] = None,
+    force_refresh: bool = False,
+    timeout: float = 6.0,
+) -> Tuple[List[Dict[str, str]], List[Dict[str, Any]]]:
+    """Query 'agy models' live for Gemini API fallback models & base/effort groups."""
+    global _CACHED_GEMINI_FB_MODELS, _CACHED_GEMINI_FB_EXPIRY
+    from gateway.quota_fallback import AVAILABLE_FALLBACK_MODELS, group_fallback_models_from_flat
+
+    now = time.time()
+    if not force_refresh and _CACHED_GEMINI_FB_MODELS and now < _CACHED_GEMINI_FB_EXPIRY:
+        return _CACHED_GEMINI_FB_MODELS
+
+    if agy_bin:
+        resolved_bin = agy_bin if os.path.isfile(agy_bin) else shutil.which(agy_bin)
+    else:
+        default_bin = str(Path.home() / ".local" / "bin" / "agy")
+        resolved_bin = default_bin if os.path.isfile(default_bin) else shutil.which("agy")
+
+    if resolved_bin:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                resolved_bin,
+                "models",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            output = stdout_bytes.decode("utf-8", errors="ignore")
+            flat, groups = parse_agy_gemini_fallback_models(output)
+            if flat and groups:
+                _CACHED_GEMINI_FB_MODELS = (flat, groups)
+                _CACHED_GEMINI_FB_EXPIRY = now + 600.0
+                return _CACHED_GEMINI_FB_MODELS
+        except Exception as e:
+            logger.warning("Failed to fetch Gemini fallback models from agy CLI: %s", e)
+
+    if _CACHED_GEMINI_FB_MODELS:
+        return _CACHED_GEMINI_FB_MODELS
+    return AVAILABLE_FALLBACK_MODELS, group_fallback_models_from_flat(AVAILABLE_FALLBACK_MODELS)
 
 
 def parse_agy_models(output: str) -> List[Dict[str, Any]]:

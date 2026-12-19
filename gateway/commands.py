@@ -1174,7 +1174,11 @@ async def handle_cmd_apikey(
         if m_val:
             qf.set_fallback_model(m_val)
 
-    text, reply_markup = build_apikey_keyboard(qf.get_public_status(), AVAILABLE_FALLBACK_MODELS)
+    from gateway.ui_keyboards import fetch_agy_gemini_fallback_models
+
+    agy_bin = str(getattr(getattr(bot, "config", None), "agy_bin", "") or "") or None
+    live_models, _ = await fetch_agy_gemini_fallback_models(agy_bin=agy_bin)
+    text, reply_markup = build_apikey_keyboard(qf.get_public_status(), live_models or AVAILABLE_FALLBACK_MODELS)
     if edit_message_id:
         await bot._safe_edit_message_text(
             chat_id=chat_id,
