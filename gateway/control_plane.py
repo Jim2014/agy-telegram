@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 VALID_PROJECT_STATUSES = ("active", "paused", "stopped")
 VALID_COMM_MODES = ("isolated", "mesh")
+VALID_PROJECT_TYPES = ("project", "bot")
 VALID_HEARTBEAT_STATES = ("idle", "running", "ok", "warning", "error")
 MAX_SCHEDULE_RUNS_ROWS = 2000
 MAX_EVENTS_ROWS = 5000
@@ -72,6 +73,7 @@ class ControlPlaneDB:
                     service_port INTEGER NOT NULL DEFAULT 0,
                     service_path TEXT NOT NULL DEFAULT '/',
                     service_desc TEXT NOT NULL DEFAULT '',
+                    project_type TEXT NOT NULL DEFAULT 'project',
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
                 );
@@ -151,6 +153,8 @@ class ControlPlaneDB:
                 conn.execute("ALTER TABLE projects ADD COLUMN service_path TEXT NOT NULL DEFAULT '/'")
             if "service_desc" not in proj_cols:
                 conn.execute("ALTER TABLE projects ADD COLUMN service_desc TEXT NOT NULL DEFAULT ''")
+            if "project_type" not in proj_cols:
+                conn.execute("ALTER TABLE projects ADD COLUMN project_type TEXT NOT NULL DEFAULT 'project'")
         _chmod_0600(self.db_path)
 
     def get_setting(self, key: str, default: str = "") -> str:
@@ -190,6 +194,7 @@ class ControlPlaneDB:
     def _row_to_project(row: sqlite3.Row) -> Dict[str, Any]:
         d = dict(row)
         d["rule_installed"] = bool(d.get("rule_installed", 0))
+        d["project_type"] = "bot" if str(d.get("project_type") or "").strip().lower() == "bot" else "project"
         return d
 
     @staticmethod
@@ -237,6 +242,7 @@ class ControlPlaneDB:
         max_schedules: int = 5,
         min_interval_seconds: int = 300,
         rate_limit_per_hour: int = 20,
+        project_type: str = "project",
     ) -> Dict[str, Any]:
         """Insert or update a project registration in the control plane."""
         clean_name = (name or "").strip()
@@ -245,6 +251,9 @@ class ControlPlaneDB:
         norm_mode = (comm_mode or "isolated").strip().lower()
         if norm_mode not in VALID_COMM_MODES:
             raise ValueError(f"Invalid comm_mode '{comm_mode}'. Must be one of: {', '.join(VALID_COMM_MODES)}.")
+        norm_type = (project_type or "project").strip().lower()
+        if norm_type not in VALID_PROJECT_TYPES:
+            raise ValueError(f"Invalid project_type '{project_type}'. Must be one of: {', '.join(VALID_PROJECT_TYPES)}.")
 
         resolved_path = str(Path(path).expanduser().resolve()) if path else str(Path.cwd().resolve())
         now = time.time()
@@ -258,8 +267,8 @@ class ControlPlaneDB:
                         name, path, role, status, comm_mode, chat_id,
                         last_heartbeat_at, last_state, last_summary,
                         max_schedules, min_interval_seconds, rate_limit_per_hour,
-                        rule_installed, created_at, updated_at
-                    ) VALUES (?, ?, ?, 'active', ?, ?, 0, 'idle', '', ?, ?, ?, 0, ?, ?)
+                        rule_installed, project_type, created_at, updated_at
+                    ) VALUES (?, ?, ?, 'active', ?, ?, 0, 'idle', '', ?, ?, ?, 0, ?, ?, ?)
                     """,
                     (
                         clean_name,
@@ -270,6 +279,7 @@ class ControlPlaneDB:
                         max(1, int(max_schedules)),
                         max(60, int(min_interval_seconds)),
                         max(1, int(rate_limit_per_hour)),
+                        norm_type,
                         now,
                         now,
                     ),
@@ -288,6 +298,22 @@ class ControlPlaneDB:
             row = conn.execute("SELECT * FROM projects WHERE name = ?", (clean_name,)).fetchone()
             assert row is not None
             return self._row_to_project(row)
+
+    def set_project_type(self, name: str, project_type: str) -> Optional[Dict[str, Any]]:
+        """Update a project's workspace type ('project' or 'bot')."""
+        norm_type = (project_type or "").strip().lower()
+        if norm_type not in VALID_PROJECT_TYPES:
+            raise ValueError(f"Invalid project_type '{project_type}'. Must be one of: {', '.join(VALID_PROJECT_TYPES)}.")
+        now = time.time()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE projects SET project_type = ?, updated_at = ? WHERE name = ?",
+                (norm_type, now, name.strip()),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM projects WHERE name = ?", (name.strip(),)).fetchone()
+            return self._row_to_project(row) if row is not None else None
 
     def sync_from_session(
         self,
@@ -1012,51 +1038,86 @@ class ControlPlaneDB:
         }
 
 
+def _ensure_workspace_gitignore(root: Path, project_type: str = "project") -> bool:
+    """Safely ensure runtime-generated bus rule and .project/ or .bot/ dirs are gitignored."""
+    norm_type = "bot" if str(project_type or "").strip().lower() == "bot" else "project"
+    runtime_dir_entry = ".bot/" if norm_type == "bot" else ".project/"
+    required_entries = [
+        ".agents/rules/agy-bus.md",
+        runtime_dir_entry,
+    ]
+    gi = root / ".gitignore"
+    existing_text = ""
+    if gi.is_file():
+        try:
+            existing_text = gi.read_text(encoding="utf-8")
+        except OSError:
+            return False
+    existing_lines = {line.strip() for line in existing_text.splitlines() if line.strip() and not line.strip().startswith("#")}
+    missing = [e for e in required_entries if e not in existing_lines]
+    if not missing:
+        return False
+
+    addition = "\n# agy-telegram runtime rule & local state\n" + "\n".join(missing) + "\n"
+    if existing_text and not existing_text.endswith("\n"):
+        addition = "\n" + addition
+    try:
+        gi.write_text(existing_text + addition, encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+def _load_rule_template(project_type: str) -> str:
+    """Load templates/bot.md or templates/project.md from the agy-telegram repository."""
+    norm_type = "bot" if str(project_type or "").strip().lower() == "bot" else "project"
+    tmpl_dir = Path(__file__).resolve().parent.parent / "templates"
+    tmpl_file = tmpl_dir / ("bot.md" if norm_type == "bot" else "project.md")
+    if tmpl_file.is_file():
+        return tmpl_file.read_text(encoding="utf-8")
+    return (
+        "# agy-telegram Control Plane & Bus Integration\n\n"
+        "- **Registered Project Name:** `{{PROJECT_NAME}}`\n"
+        "- **Workspace Type:** `" + norm_type + "`\n"
+        "- **Bus CLI Command:** `{{CLI_COMMAND}}`{{FALLBACK_CLI_NOTE}}\n"
+        "- Run `{{CLI_COMMAND}} --help` for live capabilities.\n"
+    )
+
+
 def install_project_bus_rule(
     project_name: str,
     project_path: str | Path,
     cli_command: str = "agy-bus",
     fallback_cli_path: Optional[str] = None,
+    project_type: str = "project",
+    update_gitignore: bool = True,
 ) -> Path:
-    """Write a minimal static .agents/rules/agy-bus.md rule file into a project workspace.
+    """Render templates/project.md or templates/bot.md into .agents/rules/agy-bus.md.
 
-    This file intentionally avoids duplicating CLI flags or storing secrets. Agents are
-    instructed to inspect `agy-bus --help` dynamically so command changes never drift.
+    Never touches dynamic state inside .bot/ or .project/. Safely appends runtime
+    entries to .gitignore when update_gitignore=True.
     """
     clean_name = (project_name or "").strip()
     if not clean_name:
         raise ValueError("Project name cannot be empty.")
 
+    norm_type = "bot" if str(project_type or "").strip().lower() == "bot" else "project"
     root = Path(project_path).expanduser().resolve()
     rules_dir = root / ".agents" / "rules"
     rules_dir.mkdir(parents=True, exist_ok=True)
     rule_file = rules_dir / "agy-bus.md"
 
-    fallback_line = ""
-    if fallback_cli_path:
-        fallback_line = f" (fallback executable: `{fallback_cli_path}`)"
-
+    fallback_line = f" (fallback executable: `{fallback_cli_path}`)" if fallback_cli_path else ""
+    template = _load_rule_template(norm_type)
     content = (
-        f"# agy-telegram Control Plane & Bus Integration\n\n"
-        f"- **Registered Project Name:** `{clean_name}`\n"
-        f"- **Bus CLI Command:** `{cli_command}`{fallback_line}\n"
-        f"- **Capabilities:** Report live state/heartbeats, send user notifications/alerts, "
-        f"query active gateway network host (`{cli_command} host`), manage this project's own scheduled/heartbeat tasks, "
-        f"and collaborate directly with other registered project sessions (`{cli_command} ask`, `{cli_command} dispatch`, `{cli_command} wait`, `{cli_command} jobs`).\n"
-        f"- **Cross-Project Session-to-Session IPC:** Use `{cli_command} ask --to <project> \"<msg>\"` for synchronous request-reply into another project's active session, "
-        f"or `{cli_command} dispatch --to <project> \"<msg>\"` followed by `{cli_command} wait <job_id...>` for parallel batch fan-out. "
-        f"When answering an incoming `[AGY_INCOMING]` request, respond directly in plain text — do NOT send a reverse IPC call back to the caller.\n"
-        f"- **Self-Waking Schedules (`--mode`):** `{cli_command} schedule add` defaults to `--mode ephemeral` (isolated worker, low token cost). "
-        f"Coordinator/bot-style projects (e.g. `admin`) can pass `--mode session` to wake their own active session with memory (pair with `--kind heartbeat` to stay silent on `HEARTBEAT_OK`).\n"
-        f"- **Phone-Reachable Service Links:** When starting a local web server or returning a clickable URL for the user's phone, "
-        f"bind the server to `0.0.0.0:<port>` (never `127.0.0.1` only), register the port with `{cli_command} service --port <port> --desc \"<short app summary>\"` so it appears in `/web` and the Web UI header, "
-        f"run `{cli_command} host --json` (or read `AGY_PUBLIC_HOST` / `AGY_HOST_MODE` if `{cli_command}` is unavailable) to get the gateway's active `lan` or `tailscale` IP, "
-        f"and format the result as a **clickable Markdown link** such as `[Open Service](http://<host>:<port>)` or a bare `http://<host>:<port>` URL — "
-        f"**never** wrap the final URL in backticks or a code block, and never return `localhost` or `127.0.0.1`.\n"
-        f"- **Always Query Live Usage:** Before calling `{cli_command}` or whenever a command fails, "
-        f"run `{cli_command} --help` and `{cli_command} <subcommand> --help` to inspect the latest arguments and options.\n"
+        template.replace("{{PROJECT_NAME}}", clean_name)
+        .replace("{{CLI_COMMAND}}", cli_command)
+        .replace("{{FALLBACK_CLI_NOTE}}", fallback_line)
     )
     rule_file.write_text(content, encoding="utf-8")
+
+    if update_gitignore:
+        _ensure_workspace_gitignore(root, project_type=norm_type)
     return rule_file
 
 

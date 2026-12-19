@@ -1156,8 +1156,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       <div class="kpi-grid" id="board-kpis"></div>
       <div class="section-head">
         <h2>Managed Projects</h2>
-        <div style="display:flex;gap:6px;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button type="button" class="btn compact primary" id="btn-new-proj-toggle">➕ New</button>
+          <button type="button" class="btn compact" id="btn-board-sync-rules">🧩 Sync Rules</button>
           <button type="button" class="btn compact" id="btn-board-refresh">🔄 Refresh</button>
         </div>
       </div>
@@ -1217,6 +1218,13 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         </div>
 
         <div class="sched-stack" style="margin-top:10px;">
+          <div style="display:flex;align-items:center;gap:8px;font-size:12px;">
+            <label for="new-proj-type" style="color:var(--muted);white-space:nowrap;">Type:</label>
+            <select id="new-proj-type" style="flex:1 1 auto;">
+              <option value="project" selected>📁 Project Workspace (.project/)</option>
+              <option value="bot">🤖 Autonomous Bot (.bot/)</option>
+            </select>
+          </div>
           <div style="display:flex;align-items:center;gap:8px;font-size:12px;">
             <label for="new-proj-perm" style="color:var(--muted);white-space:nowrap;">Permissions:</label>
             <select id="new-proj-perm" style="flex:1 1 auto;">
@@ -2149,7 +2157,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         <div class="kpi"><div class="kpi-val">${{counts.alerts_count ?? 0}}</div><div class="kpi-lbl">24h Alerts</div></div>
       `;
 
-      const projHtml = projects.length ? projects.map((p) => {{
+      const renderProjCard = (p) => {{
+        const isBot = (p.project_type || "project") === "bot";
+        const nextType = isBot ? "project" : "bot";
         const stCls = p.status === "active" ? "ok" : (p.status === "paused" ? "warn" : "err");
         const hbCls = p.last_state === "ok" ? "ok" : (p.last_state === "warning" ? "warn" : (p.last_state === "error" ? "err" : "muted"));
         const nextStatus = p.status === "active" ? "paused" : "active";
@@ -2158,7 +2168,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           <div class="card">
             <div class="card-head">
               <div>
-                <span class="proj-title">${{esc(p.name)}}</span>
+                <span class="proj-title">${{isBot ? "🤖" : "📁"}} ${{esc(p.name)}}</span>
+                <span class="badge ${{isBot ? "ok" : "muted"}}">${{isBot ? "bot" : "project"}}</span>
                 <span class="badge ${{stCls}}">${{esc(p.status)}}</span>
                 <span class="badge muted">${{esc(p.comm_mode)}}</span>
                 ${{p.rule_installed ? '<span class="badge ok">Rule Ready</span>' : '<span class="badge muted">No Rule</span>'}}
@@ -2173,6 +2184,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             <div class="btn-row">
               <button type="button" class="btn compact primary" onclick="openProjectChat('${{esc(p.name)}}')">💬 Open Chat</button>
               ${{Number(p.service_port || 0) > 0 ? `<a class="btn compact" href="${{esc(buildProjectAppUrl(p.service_port, p.service_path || "/"))}}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">🌐 App</a>` : ""}}
+              <button type="button" class="btn compact" onclick="toggleProjectType('${{esc(p.name)}}', '${{nextType}}')">${{isBot ? "📁 Project" : "🤖 Bot"}}</button>
               <button type="button" class="btn compact" onclick="setProjectStatus('${{esc(p.name)}}', '${{nextStatus}}')">${{toggleLabel}}</button>
               ${{p.status !== "stopped" ? `<button type="button" class="btn compact danger" onclick="setProjectStatus('${{esc(p.name)}}', 'stopped')">🛑 Stop</button>` : ""}}
               <button type="button" class="btn compact" onclick="editProjectRole('${{esc(p.name)}}', '${{esc(p.role || "")}}')">🏷️ Role</button>
@@ -2182,7 +2194,20 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             </div>
           </div>
         `;
-      }}).join("") : '<div class="card muted">No projects registered yet.</div>';
+      }};
+      const botItems = projects.filter((p) => (p.project_type || "project") === "bot");
+      const projItems = projects.filter((p) => (p.project_type || "project") !== "bot");
+      let projHtml = "";
+      if (!projects.length) {{
+        projHtml = '<div class="card muted">No projects registered yet.</div>';
+      }} else {{
+        if (botItems.length) {{
+          projHtml += '<div class="meta muted" style="margin:4px 0 6px;font-weight:600;">🤖 Autonomous Bots</div>' + botItems.map(renderProjCard).join("");
+        }}
+        if (projItems.length) {{
+          projHtml += (botItems.length ? '<div class="meta muted" style="margin:10px 0 6px;font-weight:600;">📁 Project Workspaces</div>' : "") + projItems.map(renderProjCard).join("");
+        }}
+      }}
       document.getElementById("board-projects").innerHTML = projHtml;
 
       const evHtml = events.length ? events.slice(0, 15).map((e) => `
@@ -2283,6 +2308,26 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         await refreshState();
       }} catch (err) {{ toast(err.message); }}
     }};
+
+    window.toggleProjectType = async function(name, nextType) {{
+      try {{
+        await apiFetch(`/api/projects/${{encodeURIComponent(name)}}/type`, {{
+          method: "POST",
+          body: JSON.stringify({{ project_type: nextType }}),
+        }});
+        toast(`${{name}} set to ${{nextType}} (rule refreshed)`);
+        await refreshState();
+      }} catch (err) {{ toast(err.message); }}
+    }};
+
+    document.getElementById("btn-board-sync-rules")?.addEventListener("click", async () => {{
+      try {{
+        const res = await apiFetch("/api/projects/sync-rules", {{ method: "POST", body: "{{}}" }});
+        const cnt = (res.updated || []).length;
+        toast(`Synced rules to ${{cnt}} workspace(s)`);
+        await refreshState();
+      }} catch (err) {{ toast(err.message); }}
+    }});
 
     window.openProjectChat = async function(name) {{
       try {{
@@ -3734,6 +3779,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
 
       const permPreset = (document.getElementById("new-proj-perm")?.value || "turbo").trim();
+      const projType = (document.getElementById("new-proj-type")?.value || "project").trim();
       try {{
         await apiFetch("/api/projects", {{
           method: "POST",
@@ -3742,6 +3788,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             path,
             init_rule: initRule,
             create_dir: createDir,
+            project_type: projType,
             permission_preset: permPreset,
           }}),
         }});

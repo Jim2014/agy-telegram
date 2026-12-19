@@ -287,9 +287,11 @@ class WebUIServer:
         app.router.add_get("/api/state", self._handle_get_state)
         app.router.add_get("/api/models", self._handle_models)
         app.router.add_post("/api/projects", self._handle_project_create)
+        app.router.add_post("/api/projects/sync-rules", self._handle_projects_sync_rules)
         app.router.add_delete("/api/projects/{name}", self._handle_project_delete)
         app.router.add_post("/api/projects/{name}/status", self._handle_project_status)
         app.router.add_post("/api/projects/{name}/role", self._handle_project_role)
+        app.router.add_post("/api/projects/{name}/type", self._handle_project_type)
         app.router.add_post("/api/projects/{name}/init-rule", self._handle_project_init_rule)
         app.router.add_post("/api/projects/{name}/open", self._handle_project_open)
         app.router.add_post("/api/projects/{name}/retry-turbo", self._handle_project_retry_turbo)
@@ -590,6 +592,31 @@ class WebUIServer:
         if updated is None:
             return web.json_response({"ok": False, "error": f"Project '{pname}' not found"}, status=404)
         return web.json_response({"ok": True, "project": updated})
+
+    async def _handle_project_type(self, request: web.Request) -> web.Response:
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        pname = request.match_info["name"].strip()
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+        ptype = str((body or {}).get("project_type") or "").strip().lower()
+        try:
+            updated = self.bot.core.set_project_type(pname, ptype, source="web")
+        except ValueError as e:
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
+        if updated is None:
+            return web.json_response({"ok": False, "error": f"Project '{pname}' not found"}, status=404)
+        return web.json_response({"ok": True, "project": updated})
+
+    async def _handle_projects_sync_rules(self, request: web.Request) -> web.Response:
+        denied = self._require_auth_or_401(request)
+        if denied is not None:
+            return denied
+        res = self.bot.core.sync_all_project_rules(source="web")
+        return web.json_response({"ok": True, **res})
 
     async def _handle_project_init_rule(self, request: web.Request) -> web.Response:
         denied = self._require_auth_or_401(request)
@@ -1434,15 +1461,20 @@ class WebUIServer:
         path = str(body.get("path") or "").strip()
         init_rule = bool(body.get("init_rule", False))
         create_dir = bool(body.get("create_dir", False))
+        project_type = str(body.get("project_type") or "project").strip().lower()
         perm_preset = str(body.get("permission_preset") or "").strip().lower()
-        proj, err = self.bot.core.create_project(
-            chat_id,
-            name,
-            path,
-            init_rule=init_rule,
-            create_dir=create_dir,
-            source="web",
-        )
+        try:
+            proj, err = self.bot.core.create_project(
+                chat_id,
+                name,
+                path,
+                init_rule=init_rule,
+                create_dir=create_dir,
+                project_type=project_type,
+                source="web",
+            )
+        except ValueError as e:
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
         if proj is None:
             return web.json_response({"ok": False, "error": err}, status=400)
         if perm_preset:

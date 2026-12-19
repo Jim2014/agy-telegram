@@ -134,3 +134,114 @@ def test_install_project_bus_rule_and_cli_inspect(tmp_path: Path) -> None:
     parsed = json.loads(res.stdout)
     assert len(parsed) == 1
     assert parsed[0]["name"] == "learner"
+
+
+def test_project_and_bot_templates_gitignore_and_type_switch(tmp_path: Path) -> None:
+    db = ControlPlaneDB(tmp_path / "cp.db")
+    proj_dir = tmp_path / "jobx"
+    bot_dir = tmp_path / "admin"
+    proj_dir.mkdir()
+    bot_dir.mkdir()
+    (proj_dir / ".gitignore").write_text("*.pyc\n", encoding="utf-8")
+
+    p_rec = db.register_project("jobx", str(proj_dir), project_type="project")
+    b_rec = db.register_project("admin", str(bot_dir), project_type="bot")
+    assert p_rec["project_type"] == "project"
+    assert b_rec["project_type"] == "bot"
+
+    p_rule = install_project_bus_rule("jobx", proj_dir, project_type="project")
+    b_rule = install_project_bus_rule("admin", bot_dir, project_type="bot")
+
+    p_txt = p_rule.read_text(encoding="utf-8")
+    b_txt = b_rule.read_text(encoding="utf-8")
+    assert "Project Workspace" in p_txt and ".project/" in p_txt and "`jobx`" in p_txt
+    assert "Autonomous Bot" in b_txt and ".bot/memory.md" in b_txt and ".bot/goals.md" in b_txt and ".bot/heartbeat.md" in b_txt
+
+    # .gitignore updated cleanly without overwriting existing lines or duplicating on re-run
+    p_gi = (proj_dir / ".gitignore").read_text(encoding="utf-8")
+    assert "*.pyc" in p_gi and ".project/" in p_gi and ".agents/rules/agy-bus.md" in p_gi
+    b_gi = (bot_dir / ".gitignore").read_text(encoding="utf-8")
+    assert ".bot/" in b_gi and ".agents/rules/agy-bus.md" in b_gi
+
+    install_project_bus_rule("jobx", proj_dir, project_type="project")
+    assert (proj_dir / ".gitignore").read_text(encoding="utf-8").count(".project/") == 1
+
+    # set_project_type validates and persists
+    updated = db.set_project_type("jobx", "bot")
+    assert updated is not None and updated["project_type"] == "bot"
+    with pytest.raises(ValueError):
+        db.set_project_type("jobx", "invalid_type")
+
+
+@pytest.mark.asyncio
+async def test_web_ui_project_type_and_sync_rules_endpoints(tmp_path: Path) -> None:
+    import aiohttp
+    from unittest.mock import AsyncMock
+    from gateway.bot import AgyTelegramBot
+    from gateway.config import Config
+
+    cfg = Config(
+        bot_token="123456789:ABCdefGHIjklMNOpqrsTUVwxyz",
+        allowed_chat_ids={100},
+        agy_working_dir=str(tmp_path),
+        sessions_file=str(tmp_path / "sessions.json"),
+        pairing_file=str(tmp_path / "pairing.json"),
+        traces_file=str(tmp_path / "traces.jsonl"),
+        schedules_file=str(tmp_path / "schedules.json"),
+        control_plane_db=str(tmp_path / "control_plane.db"),
+        bus_socket_path=str(tmp_path / "bus.sock"),
+        log_file=str(tmp_path / "gateway.log"),
+        error_log_file=str(tmp_path / "errors.log"),
+        web_ui_enabled=True,
+        web_ui_bind="127.0.0.1",
+        web_ui_port=0,
+        web_ui_token="sync-tok",
+        web_ui_token_file=str(tmp_path / "web_ui_token.txt"),
+    )
+    bot = AgyTelegramBot(cfg)
+    bot.client.send_message = AsyncMock(return_value={"message_id": 1})
+    bot_dir = tmp_path / "admin_bot"
+    proj_dir = tmp_path / "app_proj"
+    bot_dir.mkdir()
+    proj_dir.mkdir()
+
+    port = await bot.web_ui.start()
+    try:
+        headers = {"Authorization": "Bearer sync-tok"}
+        async with aiohttp.ClientSession(headers=headers) as session:
+            # Create bot project via API
+            async with session.post(
+                f"http://127.0.0.1:{port}/api/projects",
+                json={"name": "admin_bot", "path": str(bot_dir), "project_type": "bot", "init_rule": True},
+            ) as r:
+                assert r.status == 200
+                data = await r.json()
+                assert data["project"]["project_type"] == "bot"
+                assert "Autonomous Bot" in (bot_dir / ".agents" / "rules" / "agy-bus.md").read_text(encoding="utf-8")
+
+            # Create standard project via API then toggle to bot
+            async with session.post(
+                f"http://127.0.0.1:{port}/api/projects",
+                json={"name": "app_proj", "path": str(proj_dir), "project_type": "project", "init_rule": True},
+            ) as r:
+                assert r.status == 200
+                assert "Project Workspace" in (proj_dir / ".agents" / "rules" / "agy-bus.md").read_text(encoding="utf-8")
+
+            async with session.post(
+                f"http://127.0.0.1:{port}/api/projects/app_proj/type",
+                json={"project_type": "bot"},
+            ) as r:
+                assert r.status == 200
+                d2 = await r.json()
+                assert d2["project"]["project_type"] == "bot"
+                assert "Autonomous Bot" in (proj_dir / ".agents" / "rules" / "agy-bus.md").read_text(encoding="utf-8")
+
+            # Sync rules across all workspaces
+            async with session.post(f"http://127.0.0.1:{port}/api/projects/sync-rules", json={}) as r:
+                assert r.status == 200
+                d3 = await r.json()
+                assert d3["ok"] is True
+                names = {item["name"] for item in d3["updated"]}
+                assert {"admin_bot", "app_proj"}.issubset(names)
+    finally:
+        await bot.stop()

@@ -1387,16 +1387,88 @@ class GatewayCore:
         if not ppath.is_dir():
             return None, f"Directory missing: {ppath}"
         cli_fallback = fallback_cli_path or str((Path(__file__).resolve().parent.parent / "agy-bus").resolve())
-        rule_path = install_project_bus_rule(proj["name"], ppath, fallback_cli_path=cli_fallback)
+        ptype = str(proj.get("project_type") or "project")
+        rule_path = install_project_bus_rule(
+            proj["name"],
+            ppath,
+            fallback_cli_path=cli_fallback,
+            project_type=ptype,
+        )
         self.control_plane.mark_rule_installed(proj["name"], True)
         self.event_bus.publish(
             event_type="project.updated",
             project=proj["name"],
             chat_id=int(proj.get("chat_id") or 0),
             source=source,
-            payload={"rule_installed": True, "rule_path": str(rule_path)},
+            payload={"rule_installed": True, "rule_path": str(rule_path), "project_type": ptype},
         )
         return rule_path, ""
+
+    def set_project_type(
+        self,
+        name: str,
+        project_type: str,
+        source: str = "web",
+    ) -> Optional[Dict[str, Any]]:
+        """Switch a project between 'project' and 'bot' and refresh its managed rule file."""
+        updated = self.control_plane.set_project_type(name, project_type)
+        if updated is None:
+            return None
+        ppath = Path(updated["path"])
+        if ppath.is_dir():
+            cli_fallback = str((Path(__file__).resolve().parent.parent / "agy-bus").resolve())
+            install_project_bus_rule(
+                updated["name"],
+                ppath,
+                fallback_cli_path=cli_fallback,
+                project_type=updated["project_type"],
+            )
+            self.control_plane.mark_rule_installed(updated["name"], True)
+            updated = self.control_plane.get_project(updated["name"]) or updated
+        self.event_bus.publish(
+            event_type="project.updated",
+            project=updated["name"],
+            chat_id=int(updated.get("chat_id") or 0),
+            source=source,
+            payload={"project_type": updated["project_type"]},
+        )
+        return updated
+
+    def sync_all_project_rules(self, source: str = "web") -> Dict[str, Any]:
+        """Re-render .agents/rules/agy-bus.md for every valid project/bot from templates/."""
+        cli_fallback = str((Path(__file__).resolve().parent.parent / "agy-bus").resolve())
+        updated_list: List[Dict[str, str]] = []
+        skipped_list: List[Dict[str, str]] = []
+        for proj in self.control_plane.list_projects():
+            pname = str(proj.get("name") or "")
+            raw_path = str(proj.get("path") or "").strip()
+            ptype = str(proj.get("project_type") or "project")
+            if pname == "default":
+                skipped_list.append({"name": pname, "reason": "alias"})
+                continue
+            if not raw_path or "<" in raw_path or ">" in raw_path:
+                skipped_list.append({"name": pname, "reason": "invalid_path"})
+                continue
+            ppath = Path(raw_path).expanduser()
+            if not ppath.is_dir():
+                skipped_list.append({"name": pname, "reason": "missing_dir"})
+                continue
+            rule_path = install_project_bus_rule(
+                pname,
+                ppath,
+                fallback_cli_path=cli_fallback,
+                project_type=ptype,
+            )
+            self.control_plane.mark_rule_installed(pname, True)
+            updated_list.append({"name": pname, "project_type": ptype, "rule_path": str(rule_path)})
+        self.event_bus.publish(
+            event_type="project.updated",
+            project="",
+            chat_id=self.resolve_default_chat_id(),
+            source=source,
+            payload={"action": "sync_rules", "updated_count": len(updated_list)},
+        )
+        return {"updated": updated_list, "skipped": skipped_list}
 
     def open_project(
         self,
@@ -1535,6 +1607,7 @@ class GatewayCore:
         path: str,
         init_rule: bool = False,
         create_dir: bool = False,
+        project_type: str = "project",
         source: str = "web",
     ) -> Tuple[Optional[Dict[str, Any]], str]:
         """Register a new project, optionally creating its workspace directory."""
@@ -1568,6 +1641,7 @@ class GatewayCore:
             max_schedules=int(getattr(self.config, "bus_max_schedules_per_project", 5)),
             min_interval_seconds=int(getattr(self.config, "bus_min_schedule_interval", 300)),
             rate_limit_per_hour=int(getattr(self.config, "bus_rate_limit_per_hour", 20)),
+            project_type=project_type,
         )
         if init_rule:
             self.init_project_rule(clean_name, source=source)
