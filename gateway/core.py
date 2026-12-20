@@ -100,6 +100,33 @@ def extract_turn_protocols(
     }
 
 
+def compute_usage_delta(
+    raw_usage: Optional[Dict[str, Any]],
+    prev_usage: Optional[Dict[str, Any]],
+    conversation_id: str,
+) -> Dict[str, int]:
+    """Convert cumulative agy CLI usage counters into per-turn deltas for the same conversation."""
+    u = raw_usage or {}
+    cur = {
+        "input_tokens": max(0, int(u.get("input_tokens", 0) or 0)),
+        "cache_read_tokens": max(0, int(u.get("cache_read_tokens", 0) or u.get("cached_tokens", 0) or 0)),
+        "output_tokens": max(0, int(u.get("output_tokens", 0) or 0)),
+        "thinking_tokens": max(0, int(u.get("thinking_tokens", 0) or 0)),
+        "total_tokens": max(0, int(u.get("total_tokens", 0) or 0)),
+    }
+    if (
+        isinstance(prev_usage, dict)
+        and conversation_id
+        and str(prev_usage.get("conversation_id") or "") == str(conversation_id)
+        and cur["total_tokens"] >= int(prev_usage.get("total_tokens", 0) or 0)
+    ):
+        return {
+            k: max(0, cur[k] - max(0, int(prev_usage.get(k, 0) or 0)))
+            for k in cur
+        }
+    return cur
+
+
 class GatewayCore:
     """Shared application service backing Telegram, Web UI, and future adapters."""
 
@@ -2272,8 +2299,21 @@ class GatewayCore:
                 if not quota_retry_needed:
                     break
 
+            # Convert agy CLI's cumulative conversation usage into an exact per-turn delta
+            raw_conv_total = int(usage_stats.get("total_tokens") or 0)
+            raw_conv_thinking = int(usage_stats.get("thinking_tokens") or 0)
+            prev_raw_usage = self.session_manager.get_last_raw_usage(chat_id, project_name=target_proj)
+            turn_usage = compute_usage_delta(usage_stats, prev_raw_usage, conv_id or proj_conv_id or "")
+            if raw_conv_total > 0 and (conv_id or proj_conv_id):
+                self.session_manager.set_last_raw_usage(
+                    chat_id,
+                    conv_id or proj_conv_id or "",
+                    usage_stats,
+                    project_name=target_proj,
+                )
+
             if provider == "gemini" and turn_status == "SUCCESS":
-                self.quota_fallback.record_api_usage(run_model or "", usage_stats)
+                self.quota_fallback.record_api_usage(run_model or "", turn_usage)
 
             parsed = extract_turn_protocols(final_text, default_source=target_proj, trace_id=turn_trace_id)
             clean_reply = parsed["clean_text"]
@@ -2399,12 +2439,15 @@ class GatewayCore:
                     except Exception:
                         pass
 
-            turn_tokens = int(usage_stats.get("total_tokens") or 0)
+            turn_tokens = int(turn_usage.get("total_tokens") or 0)
+            turn_thinking = int(turn_usage.get("thinking_tokens") or 0)
             self.session_manager.record_turn_stats(
                 chat_id=chat_id,
-                turn_tokens=usage_stats.get("total_tokens"),
-                turn_thinking=usage_stats.get("thinking_tokens"),
+                turn_tokens=turn_tokens,
+                turn_thinking=turn_thinking,
                 turn_duration=dur_sec,
+                session_total_tokens=raw_conv_total if raw_conv_total > 0 else None,
+                session_total_thinking=raw_conv_thinking if raw_conv_thinking > 0 else None,
                 project_name=target_proj,
             )
             active_stats = self.session_manager.get_active_stats(chat_id, project_name=target_proj)
@@ -2413,7 +2456,7 @@ class GatewayCore:
                 "provider": provider,
                 "effort": effective_effort or "default",
                 "tokens": turn_tokens,
-                "conv_tokens": int(active_stats.get("total_tokens") or 0),
+                "conv_tokens": raw_conv_total if raw_conv_total > 0 else int(active_stats.get("total_tokens") or 0),
             }
             if self._quota_fetcher is not None and not skip_voice:
                 try:
@@ -2535,7 +2578,7 @@ class GatewayCore:
                 source_project=target_proj,
                 model=effective_model or "",
                 permission_preset=effective_perm,
-                tokens=int(usage_stats.get("total_tokens") or 0),
+                tokens=int(turn_usage.get("total_tokens") or 0),
                 error=turn_error[:500] if turn_error else "",
                 metadata={"source": source, "conversation_id": conv_id},
                 trace_file=Path(getattr(self.config, "traces_file", "runtime/traces.jsonl")),

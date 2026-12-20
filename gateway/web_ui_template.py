@@ -3483,7 +3483,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
             : (st.enabled ? "💎 Standby (AGY Subscription Active)" : "⚪ Disabled"));
         const u = st.api_usage || {{}};
         const cost = Number(u.estimated_cost_usd || 0).toFixed(4);
-        statusEl.textContent = `${{modeTxt}} · API usage: ${{u.total_turns ?? 0}} turns, ~$$${{cost}} USD`;
+        statusEl.textContent = `${{modeTxt}} · API usage: ${{u.total_turns ?? 0}} turns, ~$${{cost}} USD`;
       }}
       if (actEl) actEl.style.display = st.active_fallback ? "block" : "none";
     }}

@@ -332,3 +332,45 @@ async def test_fetch_agy_usage_json_parses_stream_json(tmp_path: Any, monkeypatc
     parsed = await core._fetch_agy_usage_json()
     assert parsed is not None
     assert parsed["command"]["name"] == "usage"
+
+
+def test_compute_usage_delta_handles_cumulative_and_reset() -> None:
+    from gateway.core import compute_usage_delta
+
+    # First turn in a conversation returns raw values as-is
+    first = compute_usage_delta(
+        {"input_tokens": 1000, "cache_read_tokens": 0, "output_tokens": 200, "thinking_tokens": 50, "total_tokens": 1200},
+        None,
+        "conv-1",
+    )
+    assert first["total_tokens"] == 1200
+    assert first["input_tokens"] == 1000
+
+    # Second turn in same conversation subtracts cumulative prior snapshot
+    second = compute_usage_delta(
+        {"input_tokens": 1500, "cache_read_tokens": 900, "output_tokens": 350, "thinking_tokens": 80, "total_tokens": 1850},
+        {
+            "conversation_id": "conv-1",
+            "input_tokens": 1000,
+            "cache_read_tokens": 0,
+            "output_tokens": 200,
+            "thinking_tokens": 50,
+            "total_tokens": 1200,
+        },
+        "conv-1",
+    )
+    assert second == {
+        "input_tokens": 500,
+        "cache_read_tokens": 900,
+        "output_tokens": 150,
+        "thinking_tokens": 30,
+        "total_tokens": 650,
+    }
+
+    # Different conversation_id returns raw values without subtracting old conversation
+    new_conv = compute_usage_delta(
+        {"input_tokens": 400, "output_tokens": 100, "total_tokens": 500},
+        {"conversation_id": "conv-1", "input_tokens": 1500, "output_tokens": 350, "total_tokens": 1850},
+        "conv-2",
+    )
+    assert new_conv["total_tokens"] == 500

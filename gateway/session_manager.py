@@ -247,6 +247,7 @@ class SessionManager:
             pdata["path"] = str(Path(new_path).expanduser().resolve())
         if reset_conversation:
             pdata["conversation_id"] = None
+            pdata.pop("last_raw_usage", None)
         session.projects[dst] = pdata
         if session.active_project == src:
             session.active_project = dst
@@ -263,6 +264,7 @@ class SessionManager:
 
         proj = session.projects[target]
         proj["conversation_id"] = None
+        proj.pop("last_raw_usage", None)
         proj["last_active_at"] = time.time()
         proj["stats"] = {
             "total_turns": 0,
@@ -361,6 +363,37 @@ class SessionManager:
         stats["last_turn_duration"] = safe_duration
 
         session.last_active_at = time.time()
+        self.save()
+
+    def get_last_raw_usage(self, chat_id: int, project_name: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Return the last cumulative raw usage snapshot recorded for (chat_id, project)."""
+        session = self.get_session(chat_id)
+        pname = (project_name or "").strip() or session.active_project
+        if not pname or pname not in session.projects:
+            return None
+        val = session.projects[pname].get("last_raw_usage")
+        return dict(val) if isinstance(val, dict) else None
+
+    def set_last_raw_usage(
+        self,
+        chat_id: int,
+        conversation_id: str,
+        raw_usage: Dict[str, Any],
+        project_name: Optional[str] = None,
+    ) -> None:
+        """Persist the latest cumulative raw usage snapshot for computing per-turn deltas."""
+        session = self.get_session(chat_id)
+        pname = (project_name or "").strip() or session.active_project
+        if not pname or pname not in session.projects or not isinstance(raw_usage, dict):
+            return
+        session.projects[pname]["last_raw_usage"] = {
+            "conversation_id": str(conversation_id or ""),
+            "input_tokens": int(raw_usage.get("input_tokens", 0) or 0),
+            "cache_read_tokens": int(raw_usage.get("cache_read_tokens", 0) or raw_usage.get("cached_tokens", 0) or 0),
+            "output_tokens": int(raw_usage.get("output_tokens", 0) or 0),
+            "thinking_tokens": int(raw_usage.get("thinking_tokens", 0) or 0),
+            "total_tokens": int(raw_usage.get("total_tokens", 0) or 0),
+        }
         self.save()
 
     def get_active_stats(self, chat_id: int, project_name: Optional[str] = None) -> Dict[str, Any]:
