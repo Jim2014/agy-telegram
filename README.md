@@ -1,16 +1,19 @@
-# agy-telegram — Mobile Web Cockpit & Telegram Gateway for agy (Antigravity CLI)
+# agy-telegram — Autonomous Bots, Project Workspaces & Mobile Cockpit for agy (Antigravity CLI)
 
 [![Tests](https://github.com/Jim2014/agy-telegram/actions/workflows/test.yml/badge.svg)](https://github.com/Jim2014/agy-telegram/actions/workflows/test.yml)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 ![Zero Open Ports](https://img.shields.io/badge/network-zero%20open%20ports-informational.svg)
 
-A lightweight, dual-channel **Mobile Web Cockpit & Telegram Gateway** for interacting directly with `agy` (Antigravity CLI) from your phone. **Telegram** works out of the box as a complete, zero-open-port remote coding and control gateway (streaming, mid-flight steering, standalone HTML exports, voice, and `AGY_IPC` — also serving as a reliable backup & notification channel), while the optional **Mobile-First Web UI** gives you a richer full-screen cockpit over LAN or Tailscale — with automatic **Gemini API Key fallback & quota auto-switch-back** when subscription limits run out.
+Turn your local **`agy` (Antigravity CLI)** into a **dual-mode Autonomous Bot & Project Workspace ecosystem** controlled from your phone — with **zero proxy LLM overhead**. Run human-directed **Project Workspaces** (`.project/`) for focused coding, alongside proactive **Autonomous Bots** (`.bot/`: `memory.md`, `goals.md`, `heartbeat.md`) that wake themselves on schedule (`--mode session`), retain long-term context, and orchestrate your Projects over a loop-safe local IPC mesh (`agy-bus`). Access everything from **Telegram** (zero open ports, built-in notifications & backup) or the **Mobile-First Web UI** over LAN / Tailscale — complete with automatic **Gemini API Key fallback & quota auto-switch-back**.
+
+> ✨ **New Flagship Concept:** Read the full design manifesto in [**Dual-Mode Architecture: Autonomous Bots & Project Workspaces (`docs/bots_and_projects.md`)**](docs/bots_and_projects.md).
 
 ---
 
 ## Table of Contents
 - [Live Demos](#live-demos)
+- [🤖 Autonomous Bots vs. 📁 Project Workspaces](#autonomous-bots-vs-project-workspaces)
 - [Why agy-telegram?](#why-agy-telegram)
 - [Engineering Challenges Solved](#engineering-challenges-solved)
 - [System Architecture & Execution Flow](#system-architecture--execution-flow)
@@ -36,23 +39,55 @@ A lightweight, dual-channel **Mobile Web Cockpit & Telegram Gateway** for intera
 
 <table>
   <tr>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
+      <strong>🤖 Autonomous Bot Mode</strong><br />
+      <sub><code>.bot/</code> memory &middot; Board &middot; New Bot &middot; Settings</sub><br /><br />
+      <img src="docs/demo_bots.gif" alt="agy-telegram autonomous bot mode demo" width="200" />
+    </td>
+    <td align="center" width="25%">
       <strong>Mobile Web UI Cockpit</strong><br />
-      <sub>SSE streaming &middot; quota &amp; API Key fallback &middot; files</sub><br /><br />
-      <img src="docs/demo_webui.gif" alt="agy-telegram mobile web ui cockpit demo" width="240" />
+      <sub>SSE streaming &middot; steering &middot; files</sub><br /><br />
+      <img src="docs/demo_webui.gif" alt="agy-telegram mobile web ui cockpit demo" width="200" />
     </td>
-    <td align="center" width="33%">
-      <strong>Telegram: Interactive Controls &amp; Quota</strong><br />
-      <sub>Adaptive <code>/</code> menu &middot; <code>/model</code> &middot; <code>/effort</code> &middot; <code>/usage</code></sub><br /><br />
-      <img src="docs/demo_controls.gif" alt="agy-telegram interactive controls and quota demo" width="240" />
+    <td align="center" width="25%">
+      <strong>Telegram Controls &amp; Quota</strong><br />
+      <sub>Adaptive <code>/</code> menu &middot; <code>/model</code> &middot; <code>/usage</code></sub><br /><br />
+      <img src="docs/demo_controls.gif" alt="agy-telegram interactive controls and quota demo" width="200" />
     </td>
-    <td align="center" width="33%">
-      <strong>Telegram: Cross-Project <code>AGY_IPC</code> &amp; Tasks</strong><br />
-      <sub>Multi-workspace dispatch &middot; live pinned status &middot; expandable tool trace</sub><br /><br />
-      <img src="docs/demo_ipc.gif" alt="agy-telegram cross-project IPC and pinned background tasks demo" width="240" />
+    <td align="center" width="25%">
+      <strong>Cross-Project <code>AGY_IPC</code></strong><br />
+      <sub>Dispatch &middot; pinned status &middot; tool trace</sub><br /><br />
+      <img src="docs/demo_ipc.gif" alt="agy-telegram cross-project IPC and pinned background tasks demo" width="200" />
     </td>
   </tr>
 </table>
+
+---
+
+## Autonomous Bots vs. Project Workspaces
+
+Most agent frameworks wrap your CLI in a heavy outer LLM loop that burns extra tokens and hides state in a black box. **`agy-telegram` builds Autonomous Bots directly on top of `agy` itself** — using transparent Git-versioned rule templates (`templates/bot.md`, `templates/project.md`), auto-gitignored runtime directories (`.bot/`, `.project/`), **self-waking `--mode session` heartbeats**, and **`agy-bus`** cross-project delegation:
+
+| | 📁 Project Workspace (`project`) | 🤖 Autonomous Bot (`bot`) |
+| :--- | :--- | :--- |
+| **Role** | Human-directed code repository | Proactive coordinator, maintainer, or assistant |
+| **Location** | Any folder on your machine | Managed `BOTS_ROOT_DIR` (default `~/agy-bots`) |
+| **State Dir** | `.project/` (auto-gitignored) | `.bot/` (`memory.md`, `goals.md`, `heartbeat.md` — auto-gitignored) |
+| **First Run** | Ready to code immediately | Guided onboarding for role, goals, cadence & boundaries |
+| **Autonomy** | Executes tasks when asked | Self-wakes with memory via `--mode session` & delegates via `agy-bus` |
+
+- **Decoupled Identity & Folder Names:** Both **New Bot** and **New Project** separate registered `Name` from `Folder Name` (auto-synced by default, independently editable), and support live renaming via `agy-bus rename` (`--to`, `--rename-dir`, `--dir-name`) with automatic `agy` CLI session rotation when a directory moves.
+- **Zero Extra Overhead:** Bots read and update plain Markdown files right inside their own workspace and stay quiet with `HEARTBEAT_OK` when nothing requires your attention.
+
+```mermaid
+flowchart TB
+    U["You (Web UI / Telegram)"] <--> B["🤖 Autonomous Bot<br/>templates/bot.md · .bot/{memory,goals,heartbeat}.md"]
+    HB["⏰ Self-Waking Scheduler<br/>(--mode session · HEARTBEAT_OK)"] -. "wakes with memory" .-> B
+    B -- "agy-bus ask / dispatch" --> P1["📁 Project A (.project/)"]
+    B -- "agy-bus ask / dispatch" --> P2["📁 Project B (.project/)"]
+```
+
+👉 **Dive deeper:** [Read `docs/bots_and_projects.md`](docs/bots_and_projects.md) for the complete philosophy, rule templates, and onboarding guide.
 
 ---
 
@@ -151,7 +186,7 @@ sequenceDiagram
 - **Voice Interaction (Offline STT + Bilingual TTS)**: Transcribes Telegram voice messages offline via `faster-whisper` and generates spoken audio summaries (`[AGY_VOICE]`) with on-demand playback buttons or auto-send (`/voice`).
 - **One-Tap Setup & Hardened Access Control**: Interactive `./setup.sh` wizard with live token verification and automatic Chat ID detection, **deny-by-default** authorization with **DM pairing** (`gateway.pairing`), bot-token log redaction, crash watchdog (`watchdog.sh`), and macOS LaunchAgent autostart.
 - **Cross-Project Session-to-Session Mesh (`agy-bus ask/dispatch/wait` & `AGY_IPC`)**: Unified in `GatewayCore` across Telegram, Web UI, and `agy-bus` CLI. Dispatches requests directly into target projects' active sessions (or optional `mode="ephemeral"` workers) with Request-Reply semantics (no ping-pong replies), parallel async fan-out, cycle detection, `IPC_MAX_HOPS`, per-trace/pair/hourly rate limits, busy queueing, pinned Telegram progress cards, Web UI `📨 From <project> (IPC)` badges, and structured logs (`runtime/ipc.log`, `runtime/traces.jsonl`).
-- **Automated Test Suite**: **284 tests** across 25 test modules covering unit logic, shared `GatewayCore` & `EventBus` multi-channel sync, Gemini API Key fallback & auto-switch-back, server-side `live_turn` state tracking & deferred restarts, SQLite Control Plane, Unix socket bus & `agy-bus` CLI, HTML Control Board & zero-token digest, Parallel Web UI & Playwright mobile E2E checks, scheduler cron/heartbeats, Telegram API resilience, protocol extraction, onboarding setup, DM pairing, and live `agy` CLI smoke testing (see [ROADMAP.md](ROADMAP.md)).
+- **Automated Test Suite**: **299 tests** across 25 test modules covering unit logic, dual-mode `bot`/`project` workspaces & `agy-bus rename`, shared `GatewayCore` & `EventBus` multi-channel sync, per-turn token delta tracking & cache-aware Gemini API billing, Gemini API Key fallback & auto-switch-back (with live `agy models` discovery), size-based storage maintenance, server-side `live_turn` state tracking & deferred restarts, SQLite Control Plane, Unix socket bus & `agy-bus` CLI, HTML Control Board & zero-token digest, Parallel Web UI & Playwright mobile E2E checks, scheduler cron/heartbeats (`--mode session|ephemeral`), Telegram API resilience, protocol extraction, onboarding setup, DM pairing, and live `agy` CLI smoke testing (see [ROADMAP.md](ROADMAP.md)).
 
 ---
 
