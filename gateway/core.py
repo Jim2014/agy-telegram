@@ -262,7 +262,7 @@ class GatewayCore:
                                 await maybe_coro
                         except Exception as cb_err:
                             logger.warning("on_quota_restored callback failed: %s", cb_err)
-                await asyncio.sleep(300.0)
+                await asyncio.sleep(60.0 if self.quota_fallback.state.active_fallback else 300.0)
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -2044,6 +2044,39 @@ class GatewayCore:
         turn_status = "SUCCESS"
         turn_error = ""
         conv_id = proj_conv_id or ""
+
+        if (
+            self.quota_fallback.state.active_fallback
+            and not self.quota_fallback.state.force_api_key
+        ):
+            r_ts = self.quota_fallback.state.reset_at_ts
+            last_chk = float(self.quota_fallback.state.last_checked_ts or 0.0)
+            now_ts = time.time()
+            if (r_ts is None or now_ts >= r_ts) and (now_ts - last_chk >= 30.0):
+                try:
+                    q_res = await asyncio.wait_for(
+                        self.quota_fallback.check_and_sync_quota(self._fetch_agy_usage_json),
+                        timeout=8.0,
+                    )
+                    if q_res.get("switched_back"):
+                        logger.info("Subscription quota restored before turn; auto-switched back to AGY.")
+                        self.event_bus.publish(
+                            event_type="quota.restored",
+                            project="global",
+                            chat_id=chat_id,
+                            turn_id=turn_trace_id,
+                            source="system",
+                            payload=q_res.get("status", {}),
+                        )
+                        if self._on_quota_restored is not None:
+                            try:
+                                maybe_coro = self._on_quota_restored(q_res)
+                                if asyncio.iscoroutine(maybe_coro):
+                                    await maybe_coro
+                            except Exception as cb_err:
+                                logger.warning("on_quota_restored callback failed: %s", cb_err)
+                except Exception as chk_err:
+                    logger.debug("Pre-turn quota recovery check skipped: %s", chk_err)
 
         provider, run_model, fallback_settings, fallback_env = self.quota_fallback.get_execution_overrides(
             effective_model

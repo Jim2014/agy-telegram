@@ -223,3 +223,67 @@ def test_force_api_key_and_footer_provider_icons(tmp_path: Any) -> None:
     api_msg = format_final_result("Hello", duration_seconds=1.2, total_tokens=100, provider="gemini", model="gemini-4-hydrogen-medium")
     assert "🔑 API" in api_msg
     assert "💎" not in api_msg
+
+
+@pytest.mark.asyncio
+async def test_pre_turn_quota_recovery_switches_back_automatically(tmp_path: Any, monkeypatch: Any) -> None:
+    from gateway.agy_bridge import AgyBridge, AgyEvent
+    from gateway.config import Config
+    from gateway.control_plane import ControlPlaneDB
+    from gateway.core import GatewayCore
+    from gateway.event_bus import EventBus
+    from gateway.scheduler import TaskScheduler
+    from gateway.session_manager import SessionManager
+
+    proj_dir = tmp_path / "proj"
+    proj_dir.mkdir()
+    cfg = Config(
+        bot_token="123:abc",
+        allowed_chat_ids={100},
+        traces_file=str(tmp_path / "traces.jsonl"),
+        gemini_fallback_file=str(tmp_path / "gemini_fallback.json"),
+    )
+    sm = SessionManager(tmp_path / "sessions.json")
+    cp = ControlPlaneDB(tmp_path / "cp.db")
+    sched = TaskScheduler(tmp_path / "schedules.json")
+    eb = EventBus()
+    sm.create_project(100, "demo", str(proj_dir))
+    cp.register_project("demo", str(proj_dir), chat_id=100)
+
+    core = GatewayCore(cfg, sm, cp, sched, event_bus=eb)
+    core.quota_fallback.set_api_key("AIzaSyTestKey1234")
+    core.quota_fallback.set_enabled(True)
+    core.quota_fallback.activate_fallback(reason="5h limit reached", group="Gemini Models")
+    core.quota_fallback.state.last_checked_ts = 0.0
+
+    async def fake_usage():
+        return {
+            "command": {
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {"name": "Five Hour Limit Remaining", "remaining_fraction": 0.99, "reset_time": "2026-12-20T05:00:00Z"},
+                            ],
+                        }
+                    ]
+                }
+            }
+        }
+
+    monkeypatch.setattr(core, "_fetch_agy_usage_json", fake_usage)
+
+    seen_envs = []
+
+    async def fake_stream(self, prompt, **kwargs):
+        seen_envs.append(kwargs.get("extra_env") or {})
+        yield AgyEvent(type="init", conversation_id="conv-1")
+        yield AgyEvent(type="result", response="OK", duration_seconds=0.2, usage={"total_tokens": 10})
+
+    monkeypatch.setattr(AgyBridge, "run_streaming", fake_stream)
+
+    events = [ev async for ev in core.run_streaming_turn(100, "demo", "hi", skip_voice=True)]
+    assert any(e.get("type") == "done" for e in events)
+    assert core.quota_fallback.state.active_fallback is False
+    assert seen_envs and "GEMINI_API_KEY" not in seen_envs[0]
