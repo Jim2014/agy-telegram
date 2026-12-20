@@ -30,6 +30,19 @@ A single software product often spans multiple repositories, services, scheduled
 
 ---
 
+## The Minimal Base Layer: What `agy-telegram` Actually Provides
+
+`agy-telegram` deliberately stays **lean and unopinionated** — it does **not** become a bloated bot framework. Instead, it gives you two ultra-simple building blocks on top of `agy`:
+
+1. **Type Injection at Creation Time (`bot` vs. `project`):** When you create a workspace, `agy-telegram` simply injects the matching rule template (`templates/bot.md` or `templates/project.md`) and sets up its gitignored runtime directory (`.bot/` or `.project/`). Everything about how the Bot thinks and evolves lives transparently in those files.
+2. **`agy-bus` Core Primitives (Zero Extra LLM Overhead):** A lightweight Unix socket CLI (`agy-bus`) exposes two foundational capabilities that any Bot (or script) can call directly:
+   - **Scheduling (`agy-bus schedule`)** — Lets a Bot register and manage its own recurring wake-ups (`--mode session` to keep memory, or `ephemeral` for stateless checks).
+   - **Telegram Notifications (`agy-bus notify`)** — Gives a Bot a direct push channel (`silent` / `normal` / `alert`) to notify you on Telegram when something genuinely needs your attention (while staying quiet with `HEARTBEAT_OK` when everything is fine).
+
+On top of those two primitives, `agy-bus` also enables cross-project delegation (`ask`, `dispatch`, `wait`), live renaming (`rename`), and local service/host discovery (`service`, `host`).
+
+---
+
 ## How a Plain `agy` Workspace Becomes an Autonomous Bot
 
 There is **no hidden outer agent loop** and **no extra proxy LLM call**. Every Bot is powered by four lightweight, transparent primitives:

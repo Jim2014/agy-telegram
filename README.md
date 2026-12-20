@@ -77,7 +77,7 @@ Most agent frameworks wrap your CLI in a heavy outer LLM loop that burns extra t
 | **Autonomy** | Executes tasks when asked | Self-wakes with memory via `--mode session` & delegates via `agy-bus` |
 
 - **Decoupled Identity & Folder Names:** Both **New Bot** and **New Project** separate registered `Name` from `Folder Name` (auto-synced by default, independently editable), and support live renaming via `agy-bus rename` (`--to`, `--rename-dir`, `--dir-name`) with automatic `agy` CLI session rotation when a directory moves.
-- **Zero Extra Overhead:** Bots read and update plain Markdown files right inside their own workspace and stay quiet with `HEARTBEAT_OK` when nothing requires your attention.
+- **Zero Extra Overhead & Razor-Thin Base Layer:** `agy-telegram` simply injects a workspace **type** (`bot` vs. `project`) at creation time, while **`agy-bus`** provides the two core runtime primitives every Bot needs — **scheduling** (`agy-bus schedule` with `--mode session`) and **direct Telegram notifications** (`agy-bus notify`) — plus cross-project delegation (`ask` / `dispatch`). Bots read and update plain Markdown files right inside their own workspace and stay quiet with `HEARTBEAT_OK` when nothing requires your attention.
 
 ```mermaid
 flowchart TB
