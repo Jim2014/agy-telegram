@@ -140,17 +140,28 @@ def estimate_gemini_cost_usd(
     input_tokens: int,
     output_tokens: int,
     thinking_tokens: int = 0,
+    cache_read_tokens: int = 0,
+    total_tokens: int = 0,
 ) -> float:
-    """Estimate USD cost for a Gemini API turn from token counts."""
+    """Estimate USD cost for a Gemini API turn from token counts (accounting for cached reads)."""
     norm = (model or "").strip().lower()
     in_rate, out_rate = DEFAULT_PRICING_PER_1M
     for prefix, rates in GEMINI_PRICING_PER_1M.items():
         if norm.startswith(prefix):
             in_rate, out_rate = rates
             break
-    billable_in = max(0, int(input_tokens))
-    billable_out = max(0, int(output_tokens)) + max(0, int(thinking_tokens))
-    return (billable_in * in_rate + billable_out * out_rate) / 1_000_000.0
+    raw_in = max(0, int(input_tokens))
+    cached_in = min(max(0, int(cache_read_tokens)), raw_in)
+    uncached_in = raw_in - cached_in
+    raw_out = max(0, int(output_tokens))
+    raw_think = max(0, int(thinking_tokens))
+    # Some CLIs already include thinking_tokens inside output_tokens when total_tokens == in + out
+    if total_tokens > 0 and (raw_in + raw_out) >= int(total_tokens):
+        billable_out = raw_out
+    else:
+        billable_out = raw_out + raw_think
+    in_cost = uncached_in * in_rate + cached_in * (in_rate * 0.10)
+    return (in_cost + billable_out * out_rate) / 1_000_000.0
 
 
 def is_quota_exhausted_error(error_text: Optional[str]) -> bool:
@@ -170,6 +181,7 @@ class GeminiApiUsageStats:
 
     total_turns: int = 0
     total_input_tokens: int = 0
+    total_cache_read_tokens: int = 0
     total_output_tokens: int = 0
     total_thinking_tokens: int = 0
     total_tokens: int = 0
@@ -187,6 +199,7 @@ class GeminiApiUsageStats:
         return cls(
             total_turns=int(data.get("total_turns", 0) or 0),
             total_input_tokens=int(data.get("total_input_tokens", 0) or 0),
+            total_cache_read_tokens=int(data.get("total_cache_read_tokens", 0) or 0),
             total_output_tokens=int(data.get("total_output_tokens", 0) or 0),
             total_thinking_tokens=int(data.get("total_thinking_tokens", 0) or 0),
             total_tokens=int(data.get("total_tokens", 0) or 0),
@@ -477,14 +490,23 @@ class QuotaFallbackManager:
         """Record token counts and estimated USD cost for a Gemini API key turn."""
         u = usage or {}
         in_tok = int(u.get("input_tokens", 0) or 0)
+        cache_tok = int(u.get("cache_read_tokens", 0) or u.get("cached_tokens", 0) or 0)
         out_tok = int(u.get("output_tokens", 0) or 0)
         think_tok = int(u.get("thinking_tokens", 0) or 0)
         tot_tok = int(u.get("total_tokens", 0) or (in_tok + out_tok + think_tok))
-        cost = estimate_gemini_cost_usd(model, in_tok, out_tok, think_tok)
+        cost = estimate_gemini_cost_usd(
+            model,
+            in_tok,
+            out_tok,
+            think_tok,
+            cache_read_tokens=cache_tok,
+            total_tokens=tot_tok,
+        )
 
         stats = self.state.api_usage
         stats.total_turns += 1
         stats.total_input_tokens += in_tok
+        stats.total_cache_read_tokens += cache_tok
         stats.total_output_tokens += out_tok
         stats.total_thinking_tokens += think_tok
         stats.total_tokens += tot_tok
@@ -537,6 +559,7 @@ class QuotaFallbackManager:
             "api_usage": {
                 "total_turns": u.total_turns,
                 "total_input_tokens": u.total_input_tokens,
+                "total_cache_read_tokens": u.total_cache_read_tokens,
                 "total_output_tokens": u.total_output_tokens,
                 "total_thinking_tokens": u.total_thinking_tokens,
                 "total_tokens": u.total_tokens,

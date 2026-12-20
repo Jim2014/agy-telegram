@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import html as std_html
+import json
 import logging
 import os
 import re
@@ -212,7 +213,7 @@ class GatewayCore:
                 except Exception:
                     continue
         except Exception as e:
-            logger.debug("Quota monitor _fetch_agy_usage_json failed: %s", e)
+            logger.warning("Quota monitor _fetch_agy_usage_json failed: %s", e)
         return None
 
     def start_quota_monitor(self) -> None:

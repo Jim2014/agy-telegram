@@ -38,6 +38,7 @@ def web_bot(tmp_path: Path) -> AgyTelegramBot:
         web_ui_port=0,
         web_ui_token="test-secret-token",
         web_ui_token_file=str(tmp_path / "web_ui_token.txt"),
+        gemini_fallback_file=str(tmp_path / "gemini_fallback.json"),
     )
     bot = AgyTelegramBot(cfg)
     bot.client.send_message = AsyncMock(return_value={"message_id": 201})

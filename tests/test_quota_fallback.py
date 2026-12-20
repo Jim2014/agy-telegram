@@ -31,6 +31,18 @@ def test_mask_api_key_and_cost_estimation() -> None:
     cost_hydrogen = estimate_gemini_cost_usd("gemini-4-hydrogen-medium", 1_000_000, 0, 1_000_000)
     assert cost_hydrogen == pytest.approx(5.75, rel=1e-4)
 
+    # Cached input reads get 90% discount, and thinking_tokens inside output_tokens are not double-counted
+    cost_cached = estimate_gemini_cost_usd(
+        "gemini-4-hydrogen-medium",
+        1_000_000,
+        200_000,
+        thinking_tokens=100_000,
+        cache_read_tokens=900_000,
+        total_tokens=1_200_000,
+    )
+    # 100k uncached * 0.75 + 900k cached * 0.075 + 200k out * 5.00 = 0.075 + 0.0675 + 1.00 = 1.1425
+    assert cost_cached == pytest.approx(1.1425, rel=1e-4)
+
 
 def test_quota_exhausted_error_detection() -> None:
     assert is_quota_exhausted_error("Error 429: RESOURCE_EXHAUSTED: quota exceeded")
@@ -287,3 +299,36 @@ async def test_pre_turn_quota_recovery_switches_back_automatically(tmp_path: Any
     assert any(e.get("type") == "done" for e in events)
     assert core.quota_fallback.state.active_fallback is False
     assert seen_envs and "GEMINI_API_KEY" not in seen_envs[0]
+
+
+@pytest.mark.asyncio
+async def test_fetch_agy_usage_json_parses_stream_json(tmp_path: Any, monkeypatch: Any) -> None:
+    import asyncio
+    from gateway.config import Config
+    from gateway.control_plane import ControlPlaneDB
+    from gateway.core import GatewayCore
+    from gateway.event_bus import EventBus
+    from gateway.scheduler import TaskScheduler
+    from gateway.session_manager import SessionManager
+
+    cfg = Config(bot_token="123:abc", allowed_chat_ids={100}, traces_file=str(tmp_path / "traces.jsonl"))
+    core = GatewayCore(
+        cfg,
+        SessionManager(tmp_path / "s.json"),
+        ControlPlaneDB(tmp_path / "cp.db"),
+        TaskScheduler(tmp_path / "sch.json"),
+        event_bus=EventBus(),
+    )
+
+    class _FakeProc:
+        async def communicate(self):
+            line = b'{"event":"command_result","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"remaining_fraction":0.95}]}]}}}\n'
+            return line, b""
+
+    async def fake_exec(*args, **kwargs):
+        return _FakeProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    parsed = await core._fetch_agy_usage_json()
+    assert parsed is not None
+    assert parsed["command"]["name"] == "usage"
