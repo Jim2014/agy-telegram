@@ -397,6 +397,7 @@ async def test_bus_rename_name_only_and_with_directory(tmp_path):
     assert cp.get_project("chief-bot") is not None
     assert cp.list_messages("chief-bot", limit=10)[0]["content"] == "hello"
     assert "chief-bot" in sm.get_session(100).projects
+    assert sm.get_session(100).projects["chief-bot"]["name"] == "chief-bot"
     assert sm.get_session(100).projects["chief-bot"]["conversation_id"] == "conv-old-dir-123"
     assert sm.get_session(100).active_project == "chief-bot"
     assert len(sched.list_tasks_for_project("chief-bot")) == 1

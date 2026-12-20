@@ -242,6 +242,7 @@ class SessionManager:
             raise ValueError(f"Project '{dst}' already exists.")
 
         pdata = session.projects.pop(src) if dst != src else session.projects[src]
+        pdata["name"] = dst
         if new_path:
             pdata["path"] = str(Path(new_path).expanduser().resolve())
         if reset_conversation:
