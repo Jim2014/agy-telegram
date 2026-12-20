@@ -228,8 +228,9 @@ class SessionManager:
         old_name: str,
         new_name: str,
         new_path: Optional[str] = None,
+        reset_conversation: bool = False,
     ) -> bool:
-        """Rename a project in ChatSession (and optionally update its workspace path)."""
+        """Rename a project in ChatSession (and optionally update its workspace path / reset CLI session)."""
         src = (old_name or "").strip()
         dst = (new_name or "").strip()
         if not src or not dst:
@@ -243,6 +244,8 @@ class SessionManager:
         pdata = session.projects.pop(src) if dst != src else session.projects[src]
         if new_path:
             pdata["path"] = str(Path(new_path).expanduser().resolve())
+        if reset_conversation:
+            pdata["conversation_id"] = None
         session.projects[dst] = pdata
         if session.active_project == src:
             session.active_project = dst

@@ -353,6 +353,7 @@ async def test_bus_rename_name_only_and_with_directory(tmp_path):
     eb = EventBus()
 
     sm.create_project(100, "draft-bot", str(bot_dir))
+    sm.set_conversation_id(100, "conv-old-dir-123", project_name="draft-bot")
     cp.register_project("draft-bot", str(bot_dir), chat_id=100, project_type="bot")
     cp.record_message(project="draft-bot", role="user", content="hello", source="web", chat_id=100)
     sched.add_task(chat_id=100, project="draft-bot", kind="heartbeat", schedule="30m", prompt="check")
@@ -396,11 +397,12 @@ async def test_bus_rename_name_only_and_with_directory(tmp_path):
     assert cp.get_project("chief-bot") is not None
     assert cp.list_messages("chief-bot", limit=10)[0]["content"] == "hello"
     assert "chief-bot" in sm.get_session(100).projects
+    assert sm.get_session(100).projects["chief-bot"]["conversation_id"] == "conv-old-dir-123"
     assert sm.get_session(100).active_project == "chief-bot"
     assert len(sched.list_tasks_for_project("chief-bot")) == 1
     assert "Renamed 'draft-bot' -> 'chief-bot'" in _format_human_output("rename", None, resp1)
 
-    # 2. Rename both name AND folder on disk
+    # 2. Rename both name AND folder on disk (auto-resets CLI conversation_id for the new folder)
     args2 = parser.parse_args(["rename", "--to", "ops-bot", "--rename-dir"])
     req2 = _build_request_payload(args2)
     req2["project"] = "chief-bot"
@@ -412,6 +414,7 @@ async def test_bus_rename_name_only_and_with_directory(tmp_path):
     assert expected_dir.exists()
     assert not bot_dir.exists()
     assert Path(sm.get_session(100).projects["ops-bot"]["path"]) == expected_dir
+    assert sm.get_session(100).projects["ops-bot"]["conversation_id"] is None
 
     # 3. Custom folder name while keeping registered name
     args3 = parser.parse_args(["rename", "--dir-name", "ops-workspace"])

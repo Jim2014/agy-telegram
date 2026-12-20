@@ -128,6 +128,7 @@ class GatewayCore:
         self._project_locks: Dict[str, asyncio.Lock] = {}
         self._project_idle_events: Dict[str, asyncio.Event] = {}
         self._busy_projects: Set[str] = set()
+        self._renamed_projects: Dict[Tuple[int, str], Tuple[str, bool]] = {}
         self._active_project_contexts: Dict[str, Dict[str, Any]] = {}
         self._ipc_jobs: Dict[str, Dict[str, Any]] = {}
         self._ipc_job_events: Dict[str, asyncio.Event] = {}
@@ -1749,11 +1750,23 @@ class GatewayCore:
             else:
                 final_path_str = str(old_path_obj)
 
+        dir_changed = bool(
+            final_path_str
+            and old_path_str
+            and Path(final_path_str).expanduser().resolve() != Path(old_path_str).expanduser().resolve()
+        )
+
         # Update all chat sessions referencing src (usually single primary chat)
         for cid in list(self.session_manager._sessions.keys()):
             s_obj = self.session_manager.get_session(cid)
             if src in s_obj.projects:
-                self.session_manager.rename_project(cid, src, dst, new_path=final_path_str or None)
+                self.session_manager.rename_project(
+                    cid,
+                    src,
+                    dst,
+                    new_path=final_path_str or None,
+                    reset_conversation=dir_changed,
+                )
 
         self.scheduler.rename_project(src, dst)
         try:
@@ -1769,18 +1782,21 @@ class GatewayCore:
                 self._busy_projects.add(new_pkey)
             bridge = self._project_bridges.pop(old_pkey, None)
             if bridge is not None:
-                if final_path_str:
-                    bridge._current_working_dir = final_path_str
+                if dir_changed and not self.is_project_busy(chat_id, dst):
+                    await bridge.stop()
                 self._project_bridges[new_pkey] = bridge
-            live_turn = self._live_turns.pop(old_pkey, None)
+            live_turn = self._live_turns.pop(src, None)
             if live_turn is not None:
                 live_turn["project"] = dst
-                self._live_turns[new_pkey] = live_turn
-        elif final_path_str:
+                self._live_turns[dst] = live_turn
+        elif dir_changed:
             pkey = self._project_key(chat_id, dst)
             bridge = self._project_bridges.get(pkey)
-            if bridge is not None:
-                bridge._current_working_dir = final_path_str
+            if bridge is not None and not self.is_project_busy(chat_id, dst):
+                await bridge.stop()
+
+        if self.is_project_busy(chat_id, dst) and (dst != src or dir_changed):
+            self._renamed_projects[(chat_id, src)] = (dst, dir_changed)
 
         if updated_proj and updated_proj.get("rule_installed"):
             try:
@@ -1799,6 +1815,7 @@ class GatewayCore:
                 "old_name": src,
                 "name": dst,
                 "path": final_path_str,
+                "session_reset": dir_changed,
             },
         )
         return updated_proj, ""
@@ -2337,6 +2354,17 @@ class GatewayCore:
             if skip_voice:
                 voice_dict = {}
 
+            renamed_mid_turn = self._renamed_projects.pop((chat_id, target_proj), None)
+            if renamed_mid_turn is not None:
+                new_target_proj, dir_changed_mid_turn = renamed_mid_turn
+                target_proj = new_target_proj
+                pkey = self._project_key(chat_id, target_proj)
+                if dir_changed_mid_turn:
+                    try:
+                        self.session_manager.set_conversation_id(chat_id, None, project_name=target_proj)
+                    except Exception:
+                        pass
+
             turn_tokens = int(usage_stats.get("total_tokens") or 0)
             self.session_manager.record_turn_stats(
                 chat_id=chat_id,
@@ -2430,6 +2458,10 @@ class GatewayCore:
             )
             yield {"type": "error", "error": turn_error}
         finally:
+            renamed_rem = self._renamed_projects.pop((chat_id, target_proj), None)
+            if renamed_rem is not None:
+                target_proj, _ = renamed_rem
+                pkey = self._project_key(chat_id, target_proj)
             if turn_trace_id not in self._closed_turn_ids:
                 self._closed_turn_ids.append(turn_trace_id)
                 if len(self._closed_turn_ids) > 256:
