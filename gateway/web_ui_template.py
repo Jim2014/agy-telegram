@@ -1820,8 +1820,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     function fmtMetaTokens(n) {{
       n = Number(n || 0);
-      if (n >= 1e9) return Math.round(n / 1e9) + "B";
-      if (n >= 1e6) return Math.round(n / 1e6) + "M";
+      if (n >= 1e9) return (n / 1e9).toFixed(1).replace(/\\.0$/, "") + "B";
+      if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\\.0$/, "") + "M";
       if (n >= 1e3) return Math.round(n / 1e3) + "k";
       return String(Math.round(n));
     }}
@@ -1843,9 +1843,18 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       const tokVal = meta.tokens !== undefined && meta.tokens !== null ? Number(meta.tokens) : null;
       const convTok = meta.conv_tokens !== undefined && meta.conv_tokens !== null ? Number(meta.conv_tokens) : null;
       if (convTok !== null || tokVal !== null) {{
-        const shown = (convTok !== null && convTok > 0) ? convTok : (tokVal || 0);
-        const title = convTok !== null ? `Conversation: ${{convTok.toLocaleString()}} · Turn: ${{(tokVal || 0).toLocaleString()}}` : "Tokens used";
-        parts.push(`<span class="meta-kv" title="${{esc(title)}}">🪙${{esc(fmtMetaTokens(shown))}}</span>`);
+        const turnPart = tokVal !== null ? fmtMetaTokens(tokVal) : null;
+        const convPart = (convTok !== null && convTok > 0) ? fmtMetaTokens(convTok) : null;
+        let label = "";
+        if (turnPart !== null && convPart !== null) {{
+          label = `${{turnPart}} · Σ${{convPart}}`;
+        }} else if (convPart !== null) {{
+          label = `Σ${{convPart}}`;
+        }} else {{
+          label = turnPart || "0";
+        }}
+        const title = `Turn: ${{(tokVal || 0).toLocaleString()}} · Session Total: ${{(convTok ?? tokVal ?? 0).toLocaleString()}}`;
+        parts.push(`<span class="meta-kv" title="${{esc(title)}}">🪙${{esc(label)}}</span>`);
       }}
       const qCls = (v) => (Number(v) <= 10 ? "crit" : (Number(v) <= 30 ? "warn" : ""));
       if (meta.quota_5h !== undefined && meta.quota_5h !== null) {{
