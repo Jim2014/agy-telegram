@@ -1611,6 +1611,12 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         <button type="button" class="btn compact danger" id="btn-proj-settings-reset">🧹 Reset Conversation</button>
         <button type="button" class="btn compact" id="btn-proj-settings-done">Done</button>
       </div>
+      <details id="proj-settings-manage" style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border);">
+        <summary class="muted" style="cursor:pointer;font-size:12px;user-select:none;">Manage workspace</summary>
+        <div id="proj-settings-path" class="meta mono muted" style="margin:8px 0 6px;word-break:break-all;font-size:11px;"></div>
+        <div id="proj-settings-meta" class="meta muted" style="margin:0 0 8px;font-size:11px;"></div>
+        <div class="btn-row" id="proj-settings-manage-btns"></div>
+      </details>
     </div>
   </div>
   <div id="toast"></div>
@@ -2323,38 +2329,31 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
       const renderProjCard = (p) => {{
         const isBot = (p.project_type || "project") === "bot";
-        const nextType = isBot ? "project" : "bot";
         const stCls = p.status === "active" ? "ok" : (p.status === "paused" ? "warn" : "err");
         const hbCls = p.last_state === "ok" ? "ok" : (p.last_state === "warning" ? "warn" : (p.last_state === "error" ? "err" : "muted"));
-        const nextStatus = p.status === "active" ? "paused" : "active";
-        const toggleLabel = p.status === "active" ? "⏸️ Pause" : "▶️ Resume";
+        const effModel = p.effective_model || (res.model || "default");
+        const effEffort = p.effective_effort || (res.effort || "default");
+        const effPerm = String(p.permission_preset || "auto").toLowerCase();
+        const pIcon = effPerm === "turbo" ? "⚡" : (effPerm === "ask" ? "❓" : "🛡️");
+        const hasHb = Number(p.last_heartbeat_at || 0) > 0;
+        const summaryParts = [`💎 ${{esc(effModel)}}`, `🧠 ${{esc(effEffort)}}`, `${{pIcon}} ${{esc(effPerm)}}`];
+        if (p.role) summaryParts.push(`🏷️ ${{esc(p.role)}}`);
         return `
           <div class="card">
             <div class="card-head">
               <div>
                 <span class="proj-title">${{isBot ? "🤖" : "📁"}} ${{esc(p.name)}}</span>
-                <span class="badge ${{isBot ? "ok" : "muted"}}">${{isBot ? "bot" : "project"}}</span>
-                <span class="badge ${{stCls}}">${{esc(p.status)}}</span>
-                <span class="badge muted">${{esc(p.comm_mode)}}</span>
-                ${{p.rule_installed ? '<span class="badge ok">Rule Ready</span>' : '<span class="badge muted">No Rule</span>'}}
+                ${{p.status !== "active" ? `<span class="badge ${{stCls}}">${{esc(p.status)}}</span>` : ""}}
                 ${{Number(p.service_port || 0) > 0 ? `<span class="badge ${{p.service_alive ? "ok" : "muted"}}">${{p.service_alive ? "🟢" : "⚪"}} :${{Number(p.service_port)}}</span>` : ""}}
               </div>
-              <span class="badge ${{hbCls}}">${{esc(p.last_state)}} · ${{esc(fmtAgo(p.last_heartbeat_at))}}</span>
+              ${{hasHb ? `<span class="badge ${{hbCls}}">${{esc(p.last_state)}} · ${{esc(fmtAgo(p.last_heartbeat_at))}}</span>` : ""}}
             </div>
-            <div class="meta"><strong>Role:</strong> ${{esc(p.role || "No role set")}}</div>
-            ${{p.service_desc ? `<div class="meta"><strong>App:</strong> ${{esc(p.service_desc)}}</div>` : ""}}
-            <div class="meta"><strong>Latest:</strong> ${{esc(p.last_summary || "No heartbeat summary yet")}}</div>
-            <div class="meta mono muted">${{esc(p.path)}}</div>
+            <div class="meta muted" style="font-size:12px;">${{summaryParts.join(" · ")}}</div>
+            ${{p.last_summary ? `<div class="meta" style="font-size:12px;">${{esc(p.last_summary)}}</div>` : ""}}
             <div class="btn-row">
-              <button type="button" class="btn compact primary" onclick="openProjectChat('${{esc(p.name)}}')">💬 Open Chat</button>
+              <button type="button" class="btn compact primary" onclick="openProjectChat('${{esc(p.name)}}')">💬 Chat</button>
               ${{Number(p.service_port || 0) > 0 ? `<a class="btn compact" href="${{esc(buildProjectAppUrl(p.service_port, p.service_path || "/"))}}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">🌐 App</a>` : ""}}
-              <button type="button" class="btn compact" onclick="toggleProjectType('${{esc(p.name)}}', '${{nextType}}')">${{isBot ? "📁 Project" : "🤖 Bot"}}</button>
-              <button type="button" class="btn compact" onclick="setProjectStatus('${{esc(p.name)}}', '${{nextStatus}}')">${{toggleLabel}}</button>
-              ${{p.status !== "stopped" ? `<button type="button" class="btn compact danger" onclick="setProjectStatus('${{esc(p.name)}}', 'stopped')">🛑 Stop</button>` : ""}}
-              <button type="button" class="btn compact" onclick="editProjectRole('${{esc(p.name)}}', '${{esc(p.role || "")}}')">🏷️ Role</button>
-              <button type="button" class="btn compact" onclick="editProjectService('${{esc(p.name)}}', ${{Number(p.service_port || 0)}}, '${{esc(p.service_desc || "")}}')">🔌 Port</button>
-              <button type="button" class="btn compact" onclick="initProjectRule('${{esc(p.name)}}')">🧩 Rule</button>
-              <button type="button" class="btn compact danger" onclick="deleteProject('${{esc(p.name)}}')">🗑 Delete</button>
+              <button type="button" class="btn compact" onclick="openProjectSettingsModal('${{esc(p.name)}}')">⚙️ Settings</button>
             </div>
           </div>
         `;
@@ -3408,6 +3407,35 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
       if (pSel) {{
         pSel.value = String(pObj.permission_preset || "auto").trim().toLowerCase();
+      }}
+      const managePathEl = document.getElementById("proj-settings-path");
+      const manageMetaEl = document.getElementById("proj-settings-meta");
+      const manageBtnsEl = document.getElementById("proj-settings-manage-btns");
+      const manageDetailsEl = document.getElementById("proj-settings-manage");
+      if (manageDetailsEl) manageDetailsEl.open = false;
+      if (managePathEl) managePathEl.textContent = pObj.path || "";
+      if (manageMetaEl) {{
+        const statusTxt = pObj.status || "active";
+        const ruleTxt = pObj.rule_installed ? "Rule Ready" : "No Rule";
+        const portTxt = Number(pObj.service_port || 0) > 0 ? ` · Port :${{Number(pObj.service_port)}}` : "";
+        manageMetaEl.textContent = `Status: ${{statusTxt}} · ${{ruleTxt}}${{portTxt}}`;
+      }}
+      if (manageBtnsEl) {{
+        const nextType = isBot ? "project" : "bot";
+        const nextStatus = (pObj.status || "active") === "active" ? "paused" : "active";
+        const toggleLabel = (pObj.status || "active") === "active" ? "⏸️ Pause" : "▶️ Resume";
+        const safeNameJs = esc(proj).replace(/'/g, "\\'");
+        const safeRoleJs = esc(pObj.role || "").replace(/'/g, "\\'");
+        const safeDescJs = esc(pObj.service_desc || "").replace(/'/g, "\\'");
+        manageBtnsEl.innerHTML = `
+          <button type="button" class="btn compact" onclick="toggleProjectType('${{safeNameJs}}', '${{nextType}}'); closeProjectSettingsModal();">${{isBot ? "📁 Switch to Project" : "🤖 Switch to Bot"}}</button>
+          <button type="button" class="btn compact" onclick="setProjectStatus('${{safeNameJs}}', '${{nextStatus}}'); closeProjectSettingsModal();">${{toggleLabel}}</button>
+          ${{(pObj.status || "active") !== "stopped" ? `<button type="button" class="btn compact danger" onclick="setProjectStatus('${{safeNameJs}}', 'stopped'); closeProjectSettingsModal();">🛑 Stop</button>` : ""}}
+          <button type="button" class="btn compact" onclick="editProjectRole('${{safeNameJs}}', '${{safeRoleJs}}'); closeProjectSettingsModal();">🏷️ Role</button>
+          <button type="button" class="btn compact" onclick="editProjectService('${{safeNameJs}}', ${{Number(pObj.service_port || 0)}}, '${{safeDescJs}}'); closeProjectSettingsModal();">🔌 Port</button>
+          <button type="button" class="btn compact" onclick="initProjectRule('${{safeNameJs}}'); closeProjectSettingsModal();">🧩 Sync Rule</button>
+          <button type="button" class="btn compact danger" onclick="deleteProject('${{safeNameJs}}'); closeProjectSettingsModal();">🗑 Delete</button>
+        `;
       }}
       overlay.classList.add("open");
     }};
