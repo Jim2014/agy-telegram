@@ -1073,8 +1073,45 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     .msg-foot {{
       display: flex;
       align-items: center;
+      justify-content: space-between;
       gap: 6px;
       margin-top: 7px;
+    }}
+    .btn-msg-settings {{
+      padding: 3px 8px;
+      font-size: 12px;
+      border-radius: 999px;
+      opacity: 0.78;
+    }}
+    .btn-msg-settings:hover {{
+      opacity: 1;
+    }}
+    #proj-settings-overlay {{
+      position: fixed;
+      inset: 0;
+      z-index: 950;
+      background: rgba(15, 23, 42, 0.55);
+      display: none;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 12px;
+    }}
+    #proj-settings-overlay.open {{
+      display: flex;
+    }}
+    .proj-settings-sheet {{
+      width: 100%;
+      max-width: 460px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px 16px 16px;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+    }}
+    @media (min-width: 640px) {{
+      #proj-settings-overlay {{
+        align-items: center;
+      }}
     }}
     .btn-voice-play {{
       padding: 3px 9px;
@@ -1538,6 +1575,42 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       </div>
     </div>
   </div>
+  <div id="proj-settings-overlay" role="dialog" aria-modal="true" aria-labelledby="proj-settings-title">
+    <div class="proj-settings-sheet">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+        <h3 id="proj-settings-title" style="margin:0;font-size:15px;">⚙️ Session Settings</h3>
+        <button type="button" class="btn icon-btn" id="btn-proj-settings-close" aria-label="Close">✕</button>
+      </div>
+      <div class="settings-hint" id="proj-settings-hint" style="margin:0 0 12px;">
+        Overrides apply only to this workspace. Choose <b>Inherit global default</b> to follow Settings.
+      </div>
+      <div class="settings-field">
+        <label for="proj-settings-model">Model</label>
+        <select id="proj-settings-model"><option value="">Inherit global default</option></select>
+      </div>
+      <div class="settings-field">
+        <label for="proj-settings-effort">Reasoning Effort</label>
+        <select id="proj-settings-effort">
+          <option value="">Inherit global default</option>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+        </select>
+      </div>
+      <div class="settings-field">
+        <label for="proj-settings-perm">Permissions</label>
+        <select id="proj-settings-perm">
+          <option value="auto">auto (sandboxed)</option>
+          <option value="turbo">turbo (no prompts)</option>
+          <option value="ask">ask (confirm tools)</option>
+        </select>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
+        <button type="button" class="btn compact danger" id="btn-proj-settings-reset">🧹 Reset Conversation</button>
+        <button type="button" class="btn compact" id="btn-proj-settings-done">Done</button>
+      </div>
+    </div>
+  </div>
   <div id="toast"></div>
 
   <script>
@@ -1828,7 +1901,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     function renderReplyMetaHtml(meta) {{
       if (!meta || typeof meta !== "object") return "";
-      const hasAny = meta.model || meta.effort || meta.tokens !== undefined || meta.conv_tokens !== undefined || meta.quota_5h !== undefined || meta.quota_5d !== undefined;
+      const hasAny = meta.model || meta.effort || meta.permission_preset || meta.tokens !== undefined || meta.conv_tokens !== undefined || meta.quota_5h !== undefined || meta.quota_5d !== undefined;
       if (!hasAny) return "";
       const parts = [];
       if (meta.model) {{
@@ -1839,6 +1912,11 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       }}
       if (meta.effort) {{
         parts.push(`<span class="meta-kv" title="Reasoning effort">🧠${{esc(meta.effort)}}</span>`);
+      }}
+      if (meta.permission_preset) {{
+        const pNorm = String(meta.permission_preset).toLowerCase();
+        const pIcon = pNorm === "turbo" ? "⚡" : (pNorm === "ask" ? "❓" : "🛡️");
+        parts.push(`<span class="meta-kv" title="Permission preset">${{pIcon}}${{esc(pNorm)}}</span>`);
       }}
       const tokVal = meta.tokens !== undefined && meta.tokens !== null ? Number(meta.tokens) : null;
       const convTok = meta.conv_tokens !== undefined && meta.conv_tokens !== null ? Number(meta.conv_tokens) : null;
@@ -1872,7 +1950,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       if (!msgId) return "";
       const safeId = Number(msgId);
       if (!safeId) return "";
-      return `<div class="msg-foot"><button type="button" class="btn compact btn-voice-play" onclick="toggleVoiceAudio(this, ${{safeId}})">🔊 Listen</button></div>`;
+      return `<div class="msg-foot"><button type="button" class="btn compact btn-voice-play" onclick="toggleVoiceAudio(this, ${{safeId}})">🔊 Listen</button><button type="button" class="btn compact btn-msg-settings" title="Project / Bot session settings" aria-label="Session settings" onclick="openProjectSettingsModal()">⚙️</button></div>`;
     }}
 
     window.toggleVoiceAudio = function(btn, msgId) {{
@@ -3258,28 +3336,116 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }};
 
     let modelsLoaded = false;
+    let availableModelsCache = [];
     async function loadModelsList(force = false) {{
       if (modelsLoaded && !force) return;
       try {{
         const res = await apiFetch("/api/models" + (force ? "?refresh=1" : ""));
         const sel = document.getElementById("menu-model-select");
-        if (!sel) return;
         const cur = res.current_model && res.current_model !== "default" ? res.current_model : "";
         const models = res.models || [];
-        const opts = ['<option value="">Default</option>'].concat(
-          models.map((m) => `<option value="${{esc(m.id)}}">${{esc(m.label || m.id)}}</option>`)
-        );
-        sel.innerHTML = opts.join("");
-        if (cur && !models.some((m) => m.id === cur)) {{
-          const opt = document.createElement("option");
-          opt.value = cur;
-          opt.textContent = cur;
-          sel.appendChild(opt);
+        availableModelsCache = models;
+        if (sel) {{
+          const opts = ['<option value="">Default</option>'].concat(
+            models.map((m) => `<option value="${{esc(m.id)}}">${{esc(m.label || m.id)}}</option>`)
+          );
+          sel.innerHTML = opts.join("");
+          if (cur && !models.some((m) => m.id === cur)) {{
+            const opt = document.createElement("option");
+            opt.value = cur;
+            opt.textContent = cur;
+            sel.appendChild(opt);
+          }}
+          sel.value = cur;
         }}
-        sel.value = cur;
         modelsLoaded = true;
       }} catch (err) {{ /* silent fallback */ }}
     }}
+
+    function closeProjectSettingsModal() {{
+      document.getElementById("proj-settings-overlay")?.classList.remove("open");
+    }}
+
+    window.openProjectSettingsModal = async function(projName) {{
+      const proj = (projName || state.activeProject || document.getElementById("chat-project-select")?.value || "").trim();
+      if (!proj) return;
+      await loadModelsList(false);
+      const list = (state.data && state.data.projects) || [];
+      const pObj = list.find((p) => p.name === proj) || {{ name: proj, project_type: "project" }};
+      const isBot = String(pObj.project_type || "project").toLowerCase() === "bot";
+      const titleEl = document.getElementById("proj-settings-title");
+      const hintEl = document.getElementById("proj-settings-hint");
+      const mSel = document.getElementById("proj-settings-model");
+      const eSel = document.getElementById("proj-settings-effort");
+      const pSel = document.getElementById("proj-settings-perm");
+      const overlay = document.getElementById("proj-settings-overlay");
+      if (!overlay) return;
+      overlay.dataset.project = proj;
+      const gModel = (state.data && state.data.model) || "default";
+      const gEffort = (state.data && state.data.effort) || "default";
+      if (titleEl) titleEl.textContent = `${{isBot ? "🤖 Bot" : "📁 Project"}} Settings: ${{proj}}`;
+      if (hintEl) hintEl.innerHTML = `Overrides apply only to <b>${{esc(proj)}}</b>. Inherit follows global Settings (<code>${{esc(gModel)}}</code> · <code>${{esc(gEffort)}}</code>).`;
+      if (mSel) {{
+        const curOv = String(pObj.model_override || "").trim();
+        const opts = [`<option value="">Inherit global (${{esc(gModel)}})</option>`].concat(
+          (availableModelsCache || []).map((m) => `<option value="${{esc(m.id)}}">${{esc(m.label || m.id)}}</option>`)
+        );
+        mSel.innerHTML = opts.join("");
+        if (curOv && !(availableModelsCache || []).some((m) => m.id === curOv)) {{
+          const opt = document.createElement("option");
+          opt.value = curOv;
+          opt.textContent = curOv;
+          mSel.appendChild(opt);
+        }}
+        mSel.value = curOv;
+      }}
+      if (eSel) {{
+        const firstOpt = eSel.querySelector('option[value=""]');
+        if (firstOpt) firstOpt.textContent = `Inherit global (${{gEffort}})`;
+        eSel.value = String(pObj.effort_override || "").trim();
+      }}
+      if (pSel) {{
+        pSel.value = String(pObj.permission_preset || "auto").trim().toLowerCase();
+      }}
+      overlay.classList.add("open");
+    }};
+
+    document.getElementById("btn-proj-settings-close")?.addEventListener("click", closeProjectSettingsModal);
+    document.getElementById("btn-proj-settings-done")?.addEventListener("click", closeProjectSettingsModal);
+    document.getElementById("proj-settings-overlay")?.addEventListener("click", (e) => {{
+      if (e.target && e.target.id === "proj-settings-overlay") closeProjectSettingsModal();
+    }});
+    document.getElementById("proj-settings-model")?.addEventListener("change", (e) => {{
+      const proj = document.getElementById("proj-settings-overlay")?.dataset.project || state.activeProject || "";
+      const val = e.target.value || "";
+      updateSessionSettings({{ project: proj, model: val }}, val ? `${{proj}} model: ${{val}}` : `${{proj}} model: inherit global`);
+    }});
+    document.getElementById("proj-settings-effort")?.addEventListener("change", (e) => {{
+      const proj = document.getElementById("proj-settings-overlay")?.dataset.project || state.activeProject || "";
+      const val = e.target.value || "";
+      updateSessionSettings({{ project: proj, effort: val }}, val ? `${{proj}} effort: ${{val}}` : `${{proj}} effort: inherit global`);
+    }});
+    document.getElementById("proj-settings-perm")?.addEventListener("change", (e) => {{
+      const proj = document.getElementById("proj-settings-overlay")?.dataset.project || state.activeProject || "";
+      const val = e.target.value || "auto";
+      updateSessionSettings({{ project: proj, permission_preset: val }}, `${{proj}} permissions: ${{val}}`);
+    }});
+    document.getElementById("btn-proj-settings-reset")?.addEventListener("click", async () => {{
+      const proj = document.getElementById("proj-settings-overlay")?.dataset.project || state.activeProject || "";
+      if (!proj) return;
+      if (!window.confirm(`Reset conversation context for "${{proj}}"? (Chat history stays preserved in DB.)`)) return;
+      try {{
+        await apiFetch("/api/chat/reset", {{
+          method: "POST",
+          body: JSON.stringify({{ project: proj }}),
+        }});
+        closeProjectSettingsModal();
+        toast(`Reset conversation for ${{proj}}`);
+        await refreshState();
+      }} catch (err) {{
+        if (err.message !== "Authentication required") toast(err.message);
+      }}
+    }});
 
     function setMenuOpen(open) {{
       const menu = document.getElementById("nav-menu");

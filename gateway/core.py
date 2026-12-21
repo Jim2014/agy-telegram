@@ -1523,42 +1523,56 @@ class GatewayCore:
         )
         return True, ""
 
-    def set_model(self, chat_id: int, model: Optional[str], source: str = "web") -> Optional[str]:
-        """Set or clear active model override silently and notify listeners."""
+    def set_model(
+        self,
+        chat_id: int,
+        model: Optional[str],
+        project: Optional[str] = None,
+        source: str = "web",
+    ) -> Optional[str]:
+        """Set or clear model override (global when project is None, or per-project)."""
         clean = (model or "").strip()
-        if clean.lower() in ("", "default", "auto", "clear", "none"):
+        if clean.lower() in ("", "default", "inherit", "auto", "clear", "none"):
             clean_val: Optional[str] = None
         else:
             clean_val = clean
-        self.session_manager.set_model(chat_id, clean_val)
+        clean_proj = (project or "").strip() or None
+        self.session_manager.set_model(chat_id, clean_val, project_name=clean_proj)
         sess = self.session_manager.get_session(chat_id)
         self.event_bus.publish(
             event_type="session.updated",
-            project=sess.active_project or "",
+            project=clean_proj or sess.active_project or "",
             chat_id=chat_id,
             source=source,
-            payload={"model": clean_val or "default"},
+            payload={"model": clean_val or "default", "project": clean_proj or ""},
         )
         return clean_val
 
-    def set_effort(self, chat_id: int, effort: Optional[str], source: str = "web") -> Optional[str]:
-        """Validate and set effort override silently (low | medium | high | default)."""
+    def set_effort(
+        self,
+        chat_id: int,
+        effort: Optional[str],
+        project: Optional[str] = None,
+        source: str = "web",
+    ) -> Optional[str]:
+        """Validate and set effort override (low | medium | high | default/inherit)."""
         clean = (effort or "").strip().lower()
-        if clean in ("", "default", "clear", "none"):
-            self.session_manager.set_effort(chat_id, None)
+        clean_proj = (project or "").strip() or None
+        if clean in ("", "default", "inherit", "clear", "none"):
+            self.session_manager.set_effort(chat_id, None, project_name=clean_proj)
             val: Optional[str] = None
         elif clean in ("low", "medium", "high"):
-            self.session_manager.set_effort(chat_id, clean)
+            self.session_manager.set_effort(chat_id, clean, project_name=clean_proj)
             val = clean
         else:
             raise ValueError(f"Invalid effort '{effort}'. Expected low, medium, high, or default.")
         sess = self.session_manager.get_session(chat_id)
         self.event_bus.publish(
             event_type="session.updated",
-            project=sess.active_project or "",
+            project=clean_proj or sess.active_project or "",
             chat_id=chat_id,
             source=source,
-            payload={"effort": val or "default"},
+            payload={"effort": val or "default", "project": clean_proj or ""},
         )
         return val
 
@@ -2030,8 +2044,8 @@ class GatewayCore:
         start_ts = time.time()
         proj_meta = (session.projects or {}).get(target_proj) or {}
         proj_conv_id = proj_meta.get("conversation_id") or None
-        effective_model = session.model or self.config.default_model or None
-        effective_effort = session.effort or self.config.default_effort or None
+        effective_model = session.get_model(project_name=target_proj, default=self.config.default_model) or None
+        effective_effort = session.get_effort(project_name=target_proj, default=self.config.default_effort) or None
         effective_perm = session.get_permission_preset(
             project_name=target_proj,
             default=getattr(self.config, "default_permission_preset", "auto"),
@@ -2455,6 +2469,7 @@ class GatewayCore:
                 "model": run_model or effective_model or "default",
                 "provider": provider,
                 "effort": effective_effort or "default",
+                "permission_preset": effective_perm,
                 "tokens": turn_tokens,
                 "conv_tokens": raw_conv_total if raw_conv_total > 0 else int(active_stats.get("total_tokens") or 0),
             }

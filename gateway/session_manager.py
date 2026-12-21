@@ -58,6 +58,29 @@ class ChatSession:
         """Backward-compatibility property for active project path."""
         return self.active_path()
 
+    def get_model(self, project_name: Optional[str] = None, default: Optional[str] = None) -> Optional[str]:
+        """Resolve effective model: per-project override -> global session model -> config default."""
+        target_proj = project_name if project_name is not None else self.active_project
+        if target_proj and target_proj in self.projects:
+            proj_model = str(self.projects[target_proj].get("model") or "").strip()
+            if proj_model:
+                return proj_model
+        if self.model and str(self.model).strip():
+            return str(self.model).strip()
+        return (str(default).strip() if default else None) or None
+
+    def get_effort(self, project_name: Optional[str] = None, default: Optional[str] = None) -> Optional[str]:
+        """Resolve effective reasoning effort: per-project override -> global session effort -> config default."""
+        target_proj = project_name if project_name is not None else self.active_project
+        if target_proj and target_proj in self.projects:
+            proj_effort = str(self.projects[target_proj].get("effort") or "").strip().lower()
+            if proj_effort in ("low", "medium", "high"):
+                return proj_effort
+        if self.effort and str(self.effort).strip().lower() in ("low", "medium", "high"):
+            return str(self.effort).strip().lower()
+        clean_def = str(default or "").strip().lower()
+        return clean_def if clean_def in ("low", "medium", "high") else None
+
     def get_permission_preset(self, project_name: Optional[str] = None, default: str = "auto") -> str:
         """Resolve effective permission preset with per-project isolation.
 
@@ -447,22 +470,39 @@ class SessionManager:
             else:
                 self.create_project(chat_id, proj_name, resolved)
 
-    def set_model(self, chat_id: int, model: Optional[str]) -> None:
-        """Set or clear model override (chat-level)."""
+    def set_model(self, chat_id: int, model: Optional[str], project_name: Optional[str] = None) -> None:
+        """Set or clear model override (global when project_name is None, otherwise per-project)."""
         session = self.get_session(chat_id)
-        session.model = model.strip() if model else None
+        clean_val = model.strip() if (model and model.strip()) else None
+        if project_name is not None:
+            pname = project_name.strip()
+            if pname and pname in session.projects:
+                if clean_val is None:
+                    session.projects[pname].pop("model", None)
+                else:
+                    session.projects[pname]["model"] = clean_val
+        else:
+            session.model = clean_val
         session.last_active_at = time.time()
         self.save()
 
-    def set_effort(self, chat_id: int, effort: Optional[str]) -> None:
-        """Set or clear effort override (chat-level: low, medium, high)."""
+    def set_effort(self, chat_id: int, effort: Optional[str], project_name: Optional[str] = None) -> None:
+        """Set or clear effort override (global when project_name is None, otherwise per-project)."""
         session = self.get_session(chat_id)
+        clean_val: Optional[str] = None
         if effort:
             eff = effort.strip().lower()
             if eff in ("low", "medium", "high"):
-                session.effort = eff
+                clean_val = eff
+        if project_name is not None:
+            pname = project_name.strip()
+            if pname and pname in session.projects:
+                if clean_val is None:
+                    session.projects[pname].pop("effort", None)
+                else:
+                    session.projects[pname]["effort"] = clean_val
         else:
-            session.effort = None
+            session.effort = clean_val
         session.last_active_at = time.time()
         self.save()
 

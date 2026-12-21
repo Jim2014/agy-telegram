@@ -485,6 +485,18 @@ class WebUIServer:
             )
 
         projects = self.bot.control_plane.list_projects() if hasattr(self.bot, "control_plane") else []
+        if session and projects:
+            def_model = getattr(self.bot.config, "default_model", "") or ""
+            def_effort = getattr(self.bot.config, "default_effort", "") or ""
+            def_perm = getattr(self.bot.config, "default_permission_preset", "auto") or "auto"
+            for proj in projects:
+                pname = str(proj.get("name") or "")
+                pmeta = (session.projects or {}).get(pname) or {}
+                proj["model_override"] = str(pmeta.get("model") or "").strip()
+                proj["effort_override"] = str(pmeta.get("effort") or "").strip()
+                proj["effective_model"] = session.get_model(project_name=pname, default=def_model) or ""
+                proj["effective_effort"] = session.get_effort(project_name=pname, default=def_effort) or ""
+                proj["permission_preset"] = session.get_permission_preset(project_name=pname, default=def_perm)
         if projects and hasattr(self.bot, "control_plane"):
             cp_ref = self.bot.control_plane
             gw_port = int(self.port or 8765)
@@ -1219,15 +1231,16 @@ class WebUIServer:
             return web.json_response({"ok": False, "error": "Expected JSON object"}, status=400)
 
         try:
+            req_project = body.get("project")
             if "model" in body:
-                self.bot.core.set_model(chat_id, body.get("model"), source="web")
+                self.bot.core.set_model(chat_id, body.get("model"), project=req_project, source="web")
             if "effort" in body:
-                self.bot.core.set_effort(chat_id, body.get("effort"), source="web")
+                self.bot.core.set_effort(chat_id, body.get("effort"), project=req_project, source="web")
             if "permission_preset" in body and body.get("permission_preset") is not None:
                 self.bot.core.set_permission_preset(
                     chat_id,
                     str(body.get("permission_preset")),
-                    project=body.get("project"),
+                    project=req_project,
                     source="web",
                 )
             if "busy_mode" in body and body.get("busy_mode") is not None:

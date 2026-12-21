@@ -1026,6 +1026,7 @@ async def test_web_ui_reply_meta_persists_model_effort_tokens_and_quota(
             meta = done_ev["meta"]
             assert meta["model"] == "claude-sonnet-5-5-medium"
             assert meta["effort"] == "high"
+            assert meta["permission_preset"] == "auto"
             assert meta["tokens"] == 12500
             assert meta["conv_tokens"] >= 12500
             assert meta["quota_5h"] == 47.0
@@ -1035,6 +1036,65 @@ async def test_web_ui_reply_meta_persists_model_effort_tokens_and_quota(
                 hist = await resp.json()
             asst_msg = [m for m in hist["messages"] if m["role"] == "assistant"][-1]
             assert asst_msg["meta"] == meta
+    finally:
+        await web_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_web_ui_per_project_model_and_effort_override(web_bot: AgyTelegramBot, tmp_path: Path) -> None:
+    p1 = tmp_path / "bot_one"
+    p2 = tmp_path / "proj_two"
+    p1.mkdir()
+    p2.mkdir()
+    web_bot.session_manager.create_project(100, "bot_one", str(p1))
+    web_bot.session_manager.create_project(100, "proj_two", str(p2))
+    web_bot.control_plane.register_project("bot_one", str(p1), chat_id=100, project_type="bot")
+    web_bot.control_plane.register_project("proj_two", str(p2), chat_id=100, project_type="project")
+    web_bot.session_manager.set_model(100, "gemini-4-hydrogen")
+    web_bot.session_manager.set_effort(100, "medium")
+
+    port = await web_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            async with client.post(f"{base_url}/api/auth", json={"token": "test-secret-token"}) as resp:
+                assert resp.status == 200
+
+            # Override only bot_one
+            async with client.post(
+                f"{base_url}/api/settings/session",
+                json={"project": "bot_one", "model": "gemini-helium", "effort": "high", "permission_preset": "turbo"},
+            ) as resp:
+                assert resp.status == 200
+
+            async with client.get(f"{base_url}/api/state") as resp:
+                st = await resp.json()
+            by_name = {p["name"]: p for p in st["projects"]}
+            assert by_name["bot_one"]["model_override"] == "gemini-helium"
+            assert by_name["bot_one"]["effort_override"] == "high"
+            assert by_name["bot_one"]["effective_model"] == "gemini-helium"
+            assert by_name["bot_one"]["effective_effort"] == "high"
+            assert by_name["bot_one"]["permission_preset"] == "turbo"
+
+            # proj_two inherits global defaults unchanged
+            assert by_name["proj_two"]["model_override"] == ""
+            assert by_name["proj_two"]["effort_override"] == ""
+            assert by_name["proj_two"]["effective_model"] == "gemini-4-hydrogen"
+            assert by_name["proj_two"]["effective_effort"] == "medium"
+
+            # Clearing override restores global inheritance
+            async with client.post(
+                f"{base_url}/api/settings/session",
+                json={"project": "bot_one", "model": "", "effort": ""},
+            ) as resp:
+                assert resp.status == 200
+
+            async with client.get(f"{base_url}/api/state") as resp:
+                st2 = await resp.json()
+            by_name2 = {p["name"]: p for p in st2["projects"]}
+            assert by_name2["bot_one"]["model_override"] == ""
+            assert by_name2["bot_one"]["effective_model"] == "gemini-4-hydrogen"
+            assert by_name2["bot_one"]["effective_effort"] == "medium"
     finally:
         await web_bot.web_ui.stop()
 
