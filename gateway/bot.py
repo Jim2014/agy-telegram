@@ -220,7 +220,7 @@ class AgyTelegramBot:
             active_proj = str(payload.get("active_project") or "").strip()
             if active_proj:
                 await self.update_pinned_banner(chat_id)
-                if self.core.get_telegram_sync_mode() != "off":
+                if self.core.get_telegram_sync_mode(project=active_proj) != "off":
                     await self._safe_send_message(
                         chat_id=chat_id,
                         text=f"📂 Switched active project to <b>{escape_html(active_proj)}</b> <i>(from Web UI)</i>",
@@ -229,11 +229,11 @@ class AgyTelegramBot:
 
         if ev_type != "turn.done":
             return
-        sync_mode = self.core.get_telegram_sync_mode()
+        proj = str(event.get("project") or "default")
+        sync_mode = self.core.get_telegram_sync_mode(project=proj)
         if sync_mode == "off":
             return
 
-        proj = str(event.get("project") or "default")
         payload = event.get("payload") or {}
         reply_text = str(payload.get("text") or "").strip()
         user_prompt = str(payload.get("user_prompt") or "").strip()

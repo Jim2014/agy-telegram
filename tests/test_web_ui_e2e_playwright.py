@@ -200,7 +200,8 @@ async def test_playwright_mobile_web_ui_e2e_auth_privacy_streaming_and_tabs(
                     "() => document.getElementById('chat-sync-mode').value === 'off'",
                     timeout=5000,
                 )
-                assert e2e_bot.control_plane.get_setting("telegram_sync_web_turns") == "off"
+                assert e2e_bot.control_plane.get_setting("telegram_sync_web_turns:demoapp") == "off"
+                assert e2e_bot.control_plane.get_setting("telegram_sync_web_turns") == ""
 
                 # Flow 3: Verify composer fits 844px mobile viewport, send message, inspect Rich Markdown + TG=off
                 send_box = await page.locator("#btn-chat-send").bounding_box()

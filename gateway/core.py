@@ -1059,32 +1059,71 @@ class GatewayCore:
             "text": entry.get("text") or "",
         }
 
-    def get_telegram_sync_mode(self) -> str:
-        """Return effective Web-to-Telegram sync mode (runtime SQLite setting overrides config)."""
+    def get_telegram_sync_override(self, project: Optional[str]) -> str:
+        """Return explicit per-project Telegram sync override, or '' if inheriting global."""
+        proj = (project or "").strip()
+        if not proj:
+            return ""
+        raw = _normalize_sync_mode(self.control_plane.get_setting(f"telegram_sync_web_turns:{proj}", ""))
+        return raw if raw in VALID_TELEGRAM_SYNC_MODES else ""
+
+    def get_telegram_sync_mode(self, project: Optional[str] = None) -> str:
+        """Return effective Web-to-Telegram sync mode (per-project override -> global setting -> config)."""
+        if project:
+            override = self.get_telegram_sync_override(project)
+            if override:
+                return override
         stored = _normalize_sync_mode(self.control_plane.get_setting("telegram_sync_web_turns", ""))
         if stored in VALID_TELEGRAM_SYNC_MODES:
             return stored
         cfg_val = _normalize_sync_mode(str(getattr(self.config, "telegram_sync_web_turns", "summary") or "summary"))
         return cfg_val if cfg_val in VALID_TELEGRAM_SYNC_MODES else "summary"
 
-    def is_privacy_mode(self) -> bool:
+    def is_privacy_mode(self, project: Optional[str] = None) -> bool:
         """Return True when Web-to-Telegram sync is in link_only Privacy Mode."""
-        return self.get_telegram_sync_mode() == "link_only"
+        return self.get_telegram_sync_mode(project=project) == "link_only"
 
-    def set_telegram_sync_mode(self, mode: str, source: str = "web") -> str:
-        """Validate, persist, and broadcast a Web-to-Telegram sync mode change."""
+    def set_telegram_sync_mode(
+        self,
+        mode: str,
+        project: Optional[str] = None,
+        source: str = "web",
+    ) -> str:
+        """Validate, persist, and broadcast a global or per-project Web-to-Telegram sync mode change."""
+        proj = (project or "").strip()
+        raw_mode = (mode or "").strip().lower()
+        if proj and raw_mode in ("", "default", "inherit", "clear", "none"):
+            self.control_plane.set_setting(f"telegram_sync_web_turns:{proj}", "")
+            eff = self.get_telegram_sync_mode(project=proj)
+            self.event_bus.publish(
+                event_type="settings.updated",
+                project=proj,
+                chat_id=self.resolve_default_chat_id(),
+                source=source,
+                payload={
+                    "project": proj,
+                    "telegram_sync_override": "",
+                    "telegram_sync_mode": eff,
+                    "privacy_mode": eff == "link_only",
+                },
+            )
+            return eff
+
         norm = _normalize_sync_mode(mode)
         if norm not in VALID_TELEGRAM_SYNC_MODES:
             raise ValueError(
                 f"Invalid sync mode '{mode}'. Expected one of: {', '.join(VALID_TELEGRAM_SYNC_MODES)}"
             )
-        self.control_plane.set_setting("telegram_sync_web_turns", norm)
+        setting_key = f"telegram_sync_web_turns:{proj}" if proj else "telegram_sync_web_turns"
+        self.control_plane.set_setting(setting_key, norm)
         self.event_bus.publish(
             event_type="settings.updated",
-            project="",
+            project=proj,
             chat_id=self.resolve_default_chat_id(),
             source=source,
             payload={
+                "project": proj,
+                "telegram_sync_override": norm if proj else "",
                 "telegram_sync_mode": norm,
                 "privacy_mode": norm == "link_only",
             },

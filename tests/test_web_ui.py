@@ -1095,6 +1095,34 @@ async def test_web_ui_per_project_model_and_effort_override(web_bot: AgyTelegram
             assert by_name2["bot_one"]["model_override"] == ""
             assert by_name2["bot_one"]["effective_model"] == "gemini-4-hydrogen"
             assert by_name2["bot_one"]["effective_effort"] == "medium"
+
+            # Per-project Telegram notification sync override (bot_one=off, proj_two inherits global)
+            async with client.post(
+                f"{base_url}/api/settings/telegram-sync",
+                json={"project": "bot_one", "mode": "off"},
+            ) as resp:
+                assert resp.status == 200
+                sync_res = await resp.json()
+                assert sync_res["telegram_sync_mode"] == "off"
+                assert sync_res["telegram_sync_override"] == "off"
+
+            async with client.get(f"{base_url}/api/state") as resp:
+                st3 = await resp.json()
+            by_name3 = {p["name"]: p for p in st3["projects"]}
+            assert by_name3["bot_one"]["telegram_sync_mode"] == "off"
+            assert by_name3["bot_one"]["telegram_sync_override"] == "off"
+            assert by_name3["proj_two"]["telegram_sync_override"] == ""
+            assert by_name3["proj_two"]["telegram_sync_mode"] == st3["telegram_sync_mode"]
+
+            # Clearing per-project override restores inheritance
+            async with client.post(
+                f"{base_url}/api/settings/telegram-sync",
+                json={"project": "bot_one", "mode": ""},
+            ) as resp:
+                assert resp.status == 200
+                sync_clr = await resp.json()
+                assert sync_clr["telegram_sync_override"] == ""
+                assert sync_clr["telegram_sync_mode"] == st3["telegram_sync_mode"]
     finally:
         await web_bot.web_ui.stop()
 

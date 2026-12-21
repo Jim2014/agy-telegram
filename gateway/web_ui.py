@@ -498,6 +498,9 @@ class WebUIServer:
                 proj["effective_effort"] = session.get_effort(project_name=pname, default=def_effort) or ""
                 proj["permission_preset"] = session.get_permission_preset(project_name=pname, default=def_perm)
                 proj["last_active_at"] = float(pmeta.get("last_active_at") or 0.0)
+                if hasattr(self.bot, "core"):
+                    proj["telegram_sync_override"] = self.bot.core.get_telegram_sync_override(pname)
+                    proj["telegram_sync_mode"] = self.bot.core.get_telegram_sync_mode(project=pname)
         if projects and hasattr(self.bot, "control_plane"):
             cp_ref = self.bot.control_plane
             gw_port = int(self.port or 8765)
@@ -1187,13 +1190,16 @@ class WebUIServer:
                 status=400,
             )
 
+        req_proj = str(body.get("project") or "").strip() or None
         try:
-            mode = self.bot.core.set_telegram_sync_mode(target_mode, source="web")
+            mode = self.bot.core.set_telegram_sync_mode(target_mode, project=req_proj, source="web")
         except ValueError as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
         return web.json_response({
             "ok": True,
+            "project": req_proj or "",
+            "telegram_sync_override": self.bot.core.get_telegram_sync_override(req_proj) if req_proj else "",
             "telegram_sync_mode": mode,
             "privacy_mode": mode == "link_only",
         })

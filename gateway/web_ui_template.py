@@ -1434,6 +1434,16 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               <option value="ask">ask (confirm tools)</option>
             </select>
           </div>
+          <div class="settings-field">
+            <label for="proj-settings-tg-sync">Telegram Notification</label>
+            <select id="proj-settings-tg-sync">
+              <option value="">Inherit global</option>
+              <option value="summary">Summary</option>
+              <option value="link_only">Link Only</option>
+              <option value="full">Full</option>
+              <option value="off">Off (private)</option>
+            </select>
+          </div>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
             <button type="button" class="btn compact danger" id="btn-proj-settings-reset">🧹 Reset Conversation</button>
             <button type="button" class="btn compact primary" id="btn-ws-open-chat">💬 Open Chat</button>
@@ -2642,7 +2652,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         busyDot.classList.toggle("active", !!(res.busy || runningCount > 0));
       }}
 
-      const syncMode = res.telegram_sync_mode || "summary";
+      const gSyncMode = res.telegram_sync_mode || "summary";
+      const curProjObj = (res.projects || []).find((p) => p.name === state.activeProject);
+      const syncMode = (curProjObj && curProjObj.telegram_sync_mode) || gSyncMode;
       const syncSel = document.getElementById("chat-sync-mode");
       if (syncSel) {{
         syncSel.value = ["summary", "link_only", "full", "off"].includes(syncMode) ? syncMode : "off";
@@ -3861,6 +3873,13 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       if (pSel) {{
         pSel.value = String(pObj.permission_preset || "auto").trim().toLowerCase();
       }}
+      const tgSel = document.getElementById("proj-settings-tg-sync");
+      if (tgSel) {{
+        const gSync = (state.data && state.data.telegram_sync_mode) || "summary";
+        const firstOpt = tgSel.querySelector('option[value=""]');
+        if (firstOpt) firstOpt.textContent = `Inherit global (${{gSync}})`;
+        tgSel.value = String(pObj.telegram_sync_override || "").trim().toLowerCase();
+      }}
       const managePathEl = document.getElementById("proj-settings-path");
       const manageMetaEl = document.getElementById("proj-settings-meta");
       const manageBtnsEl = document.getElementById("proj-settings-manage-btns");
@@ -4337,7 +4356,16 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     document.getElementById("chat-sync-mode").addEventListener("change", (e) => {{
       const val = e.target.value;
-      updateTelegramSyncMode({{ mode: val }}, "Telegram sync: " + val);
+      const proj = state.activeProject || document.getElementById("chat-project-select")?.value || "";
+      updateTelegramSyncMode({{ project: proj, mode: val }}, proj ? `${{proj}} TG sync: ${{val}}` : "Telegram sync: " + val);
+    }});
+    document.getElementById("proj-settings-tg-sync")?.addEventListener("change", (e) => {{
+      const proj = state.workspaceProject || state.activeProject || "";
+      const val = e.target.value || "";
+      updateTelegramSyncMode(
+        {{ project: proj, mode: val }},
+        val ? `${{proj}} TG sync: ${{val}}` : `${{proj}} TG sync: inherit global`
+      );
     }});
 
     async function updateSessionSettings(payload, msg) {{
