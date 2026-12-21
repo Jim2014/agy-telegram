@@ -529,6 +529,18 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       background: transparent;
       color: var(--muted);
       cursor: pointer;
+      white-space: nowrap;
+    }}
+    .seg-tabs-3 {{
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }}
+    .ws-subtabs-sticky {{
+      position: sticky;
+      top: var(--topbar-h, 52px);
+      z-index: 25;
+      background: var(--bg);
+      padding: 6px 0 8px;
+      margin: -4px 0 8px;
     }}
     .seg-tab.active {{
       background: var(--surface);
@@ -1235,10 +1247,12 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     <!-- FULL-SCREEN WORKSPACE PANEL (3 TABS: Settings / Files / Activity) -->
     <section id="panel-workspace" class="panel" role="tabpanel">
-      <div class="seg-tabs" id="ws-subtabs" style="margin-bottom:10px;">
-        <button type="button" class="seg-tab active" data-wstab="settings">⚙️ Settings</button>
-        <button type="button" class="seg-tab" data-wstab="files">📁 Files</button>
-        <button type="button" class="seg-tab" data-wstab="activity">📊 Activity</button>
+      <div class="ws-subtabs-sticky">
+        <div class="seg-tabs seg-tabs-3" id="ws-subtabs" style="margin-bottom:0;">
+          <button type="button" class="seg-tab active" data-wstab="settings">⚙️ Settings</button>
+          <button type="button" class="seg-tab" data-wstab="files">📁 Files</button>
+          <button type="button" class="seg-tab" data-wstab="activity">📊 Activity</button>
+        </div>
       </div>
 
       <div id="ws-pane-settings">
