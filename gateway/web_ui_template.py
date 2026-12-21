@@ -727,29 +727,29 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       position: fixed;
       inset: 0;
       z-index: 960;
-      background: rgba(15, 23, 42, 0.65);
-      backdrop-filter: blur(2px);
+      background: var(--surface);
       display: none;
-      align-items: flex-end;
+      align-items: stretch;
       justify-content: center;
-      padding: 12px;
+      padding: 0;
     }}
     #ws-switcher-overlay.open {{ display: flex; }}
     .ws-sw-sheet {{
       width: 100%;
-      max-width: 460px;
-      max-height: 82dvh;
+      height: 100dvh;
+      max-height: 100dvh;
       display: flex;
       flex-direction: column;
       background: var(--surface);
       color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 12px 14px;
-      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+      border: 0;
+      border-radius: 0;
+      padding: calc(12px + env(safe-area-inset-top, 0px)) 14px calc(12px + env(safe-area-inset-bottom, 0px));
+      box-shadow: none;
     }}
     .ws-sw-list {{
       overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
       flex: 1 1 auto;
       margin: 8px 0;
       display: flex;
@@ -805,7 +805,21 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       cursor: pointer;
     }}
     @media (min-width: 640px) {{
-      #ws-switcher-overlay {{ align-items: center; }}
+      #ws-switcher-overlay {{
+        align-items: center;
+        background: rgba(15, 23, 42, 0.65);
+        backdrop-filter: blur(2px);
+        padding: 16px;
+      }}
+      .ws-sw-sheet {{
+        max-width: 480px;
+        height: auto;
+        max-height: 84dvh;
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 14px 16px;
+        box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+      }}
     }}
     #chat-sync-mode {{ flex: 0 0 auto; width: auto; max-width: 132px; }}
     .chat-box {{
@@ -2517,8 +2531,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       const renderSec = (secKey, title, items, ico) => {{
         if (!items.length) return "";
         const isCollapsed = !q && !!collapsed[secKey];
+        const defaultLimit = secKey === "bot" ? 3 : 8;
         const isExpanded = !!q || !!wsExpandedSections[secKey];
-        const visible = isCollapsed ? [] : (isExpanded ? items : items.slice(0, 3));
+        const visible = isCollapsed ? [] : (isExpanded ? items : items.slice(0, defaultLimit));
         const hiddenCount = items.length - visible.length;
         let html = `<button type="button" class="ws-sw-sec-head" data-sec="${{secKey}}"><span>${{ico}} ${{title}} (${{items.length}})</span><span>${{isCollapsed ? "▸" : "▾"}}</span></button>`;
         if (!isCollapsed) {{
@@ -2535,7 +2550,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
               <span class="muted" style="font-size:12px;flex-shrink:0;">${{isAct ? "✓" : ""}}</span>
             </button>`;
           }}).join("");
-          if (!q && items.length > 3) {{
+          if (!q && items.length > defaultLimit) {{
             html += `<button type="button" class="ws-sw-more" data-more="${{secKey}}">${{isExpanded ? "Show less" : `Show more (+${{hiddenCount}})`}}</button>`;
           }}
         }}
@@ -2585,7 +2600,6 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       renderWsSwitcherList();
       ov.classList.add("open");
       if (btn) btn.setAttribute("aria-expanded", "true");
-      setTimeout(() => inp && inp.focus(), 60);
     }}
 
     function closeWsSwitcher() {{
