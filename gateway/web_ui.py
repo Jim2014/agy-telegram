@@ -1694,6 +1694,28 @@ class WebUIServer:
             "entries": entries,
         })
 
+    @staticmethod
+    def _inject_preview_close_button(html_doc: str, fallback_url: str = "/") -> str:
+        """Inject a compact fixed top-right Close button into preview HTML pages (mobile/iOS-friendly)."""
+        if "agy-preview-close-btn" in html_doc:
+            return html_doc
+        safe_url = fallback_url.replace('"', "&quot;").replace("'", "&#39;")
+        snippet = (
+            '<button id="agy-preview-close-btn" type="button" aria-label="Close preview" '
+            'style="position:fixed;top:calc(10px + env(safe-area-inset-top,0px));right:12px;z-index:99999;'
+            'display:inline-flex;align-items:center;gap:4px;padding:6px 12px;border-radius:999px;'
+            'border:1px solid rgba(148,163,184,0.45);background:rgba(15,23,42,0.82);color:#f8fafc;'
+            'font:600 13px/1 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;cursor:pointer;'
+            'box-shadow:0 4px 12px rgba(0,0,0,0.28);backdrop-filter:blur(6px);" '
+            f'onclick="window.close();setTimeout(function(){{if(history.length>1){{history.back();}}else{{location.href=\'{safe_url}\';}}}},80);">'
+            '✕ Close</button>'
+        )
+        lower = html_doc.lower()
+        idx = lower.rfind("</body>")
+        if idx != -1:
+            return html_doc[:idx] + snippet + html_doc[idx:]
+        return html_doc + snippet
+
     async def _handle_files_view(self, request: web.Request) -> web.Response:
         """Render a workspace file into syntax-highlighted HTML or media preview card."""
         denied = self._require_auth_or_401(request)
@@ -1711,15 +1733,17 @@ class WebUIServer:
         if not target.is_file():
             return web.Response(status=404, text="File not found")
 
+        eff_proj = proj or proj_root.name
+        fallback_url = f"/#/workspace/{quote(eff_proj, safe='')}"
         if target.suffix.lower() in (".html", ".htm"):
+            raw_html = target.read_text(encoding="utf-8", errors="replace")
             return web.Response(
-                text=target.read_text(encoding="utf-8", errors="replace"),
+                text=self._inject_preview_close_button(raw_html, fallback_url=fallback_url),
                 content_type="text/html",
                 charset="utf-8",
             )
 
         rel_norm = target.relative_to(proj_root).as_posix()
-        eff_proj = proj or proj_root.name
         converted, html_doc, _ = render_file_to_html(target, project_name=eff_proj, rel_path=rel_norm)
         if not converted:
             raw_url = f"/api/files/raw?project={quote(eff_proj, safe='')}&path={quote(rel_norm, safe='/')}"
@@ -1729,7 +1753,11 @@ class WebUIServer:
                 project_name=eff_proj,
                 lan_url=raw_url,
             )
-        return web.Response(text=html_doc, content_type="text/html", charset="utf-8")
+        return web.Response(
+            text=self._inject_preview_close_button(html_doc, fallback_url=fallback_url),
+            content_type="text/html",
+            charset="utf-8",
+        )
 
     async def _handle_files_raw(self, request: web.Request) -> web.StreamResponse:
         """Serve raw workspace file content (inline or attachment via ?download=1)."""
@@ -1940,15 +1968,17 @@ class WebUIServer:
             return web.Response(status=404, text="Artifact not found")
         target: Path = item["path"]
 
+        eff_proj = proj or "artifacts"
+        fallback_url = "/#/skills"
         if target.suffix.lower() in (".html", ".htm"):
+            raw_html = target.read_text(encoding="utf-8", errors="replace")
             return web.Response(
-                text=target.read_text(encoding="utf-8", errors="replace"),
+                text=self._inject_preview_close_button(raw_html, fallback_url=fallback_url),
                 content_type="text/html",
                 charset="utf-8",
                 headers={"Content-Security-Policy": "sandbox allow-scripts allow-popups"},
             )
 
-        eff_proj = proj or "artifacts"
         converted, html_doc, _ = render_file_to_html(target, project_name=eff_proj, rel_path=target.name)
         if not converted:
             raw_url = f"/api/artifacts/raw/{item['key']}?project={quote(proj, safe='')}"
@@ -1958,7 +1988,11 @@ class WebUIServer:
                 project_name=eff_proj,
                 lan_url=raw_url,
             )
-        return web.Response(text=html_doc, content_type="text/html", charset="utf-8")
+        return web.Response(
+            text=self._inject_preview_close_button(html_doc, fallback_url=fallback_url),
+            content_type="text/html",
+            charset="utf-8",
+        )
 
     async def _handle_artifact_raw(self, request: web.Request) -> web.StreamResponse:
         """Serve raw artifact bytes (inline or attachment via ?download=1)."""
