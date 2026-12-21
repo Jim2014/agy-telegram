@@ -1090,7 +1090,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       position: fixed;
       inset: 0;
       z-index: 950;
-      background: rgba(15, 23, 42, 0.55);
+      background: rgba(15, 23, 42, 0.65);
+      backdrop-filter: blur(2px);
       display: none;
       align-items: flex-end;
       justify-content: center;
@@ -1102,7 +1103,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     .proj-settings-sheet {{
       width: 100%;
       max-width: 460px;
-      background: var(--card);
+      background: var(--surface);
+      color: var(--text);
       border: 1px solid var(--border);
       border-radius: 16px;
       padding: 14px 16px 16px;
