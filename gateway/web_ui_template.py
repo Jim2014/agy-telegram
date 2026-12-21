@@ -542,6 +542,30 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       padding: 6px 0 8px;
       margin: -4px 0 8px;
     }}
+    .crumb-link {{
+      background: none;
+      border: 0;
+      padding: 2px 4px;
+      margin: 0;
+      font: inherit;
+      color: var(--accent, #3b82f6);
+      cursor: pointer;
+      border-radius: 4px;
+    }}
+    .crumb-link:hover {{
+      text-decoration: underline;
+      background: var(--surface-2);
+    }}
+    .crumb-sep {{
+      color: var(--muted);
+      margin: 0 2px;
+      user-select: none;
+    }}
+    .crumb-cur {{
+      font-weight: 600;
+      color: var(--text);
+      padding: 2px 4px;
+    }}
     .seg-tab.active {{
       background: var(--surface);
       color: var(--text);
@@ -3177,7 +3201,29 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         const res = await apiFetch(`/api/files?project=${{encodeURIComponent(proj)}}&path=${{encodeURIComponent(relPath)}}`);
         state.filesPath = res.path || "";
         state.filesParent = res.parent || "";
-        document.getElementById("files-breadcrumb").textContent = `${{res.project || proj}} / ${{state.filesPath || "(root)"}}`;
+        const rootLabel = res.project || proj;
+        const crumbEl = document.getElementById("files-breadcrumb");
+        if (crumbEl) {{
+          const segs = state.filesPath ? state.filesPath.split("/").filter(Boolean) : [];
+          let crumbHtml = "";
+          if (!segs.length) {{
+            crumbHtml = `<span class="crumb-cur">${{esc(rootLabel)}}</span>`;
+          }} else {{
+            crumbHtml = `<button type="button" class="crumb-link" onclick="loadFiles('')">${{esc(rootLabel)}}</button>`;
+            let acc = "";
+            segs.forEach((seg, idx) => {{
+              acc = acc ? `${{acc}}/${{seg}}` : seg;
+              crumbHtml += '<span class="crumb-sep">/</span>';
+              if (idx === segs.length - 1) {{
+                crumbHtml += `<span class="crumb-cur">${{esc(seg)}}</span>`;
+              }} else {{
+                const safeAcc = esc(acc).replace(/'/g, "\\'");
+                crumbHtml += `<button type="button" class="crumb-link" onclick="loadFiles('${{safeAcc}}')">${{esc(seg)}}</button>`;
+              }}
+            }});
+          }}
+          crumbEl.innerHTML = crumbHtml;
+        }}
         const upBtn = document.getElementById("btn-files-up");
         if (upBtn) upBtn.disabled = !state.filesPath;
 
