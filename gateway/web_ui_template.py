@@ -698,7 +698,115 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     @media (max-width: 520px) {{
       .btn-full-mobile {{ width: 100%; }}
     }}
-    #chat-project-select {{ flex: 1 1 auto; min-width: 0; }}
+    #chat-project-select {{ display: none; }}
+    #btn-ws-switcher {{
+      flex: 1 1 auto;
+      min-width: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      height: 36px;
+      padding: 0 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }}
+    #btn-ws-switcher .ws-sw-lbl {{
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }}
+    #ws-switcher-overlay {{
+      position: fixed;
+      inset: 0;
+      z-index: 960;
+      background: rgba(15, 23, 42, 0.65);
+      backdrop-filter: blur(2px);
+      display: none;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 12px;
+    }}
+    #ws-switcher-overlay.open {{ display: flex; }}
+    .ws-sw-sheet {{
+      width: 100%;
+      max-width: 460px;
+      max-height: 82dvh;
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 12px 14px;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+    }}
+    .ws-sw-list {{
+      overflow-y: auto;
+      flex: 1 1 auto;
+      margin: 8px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }}
+    .ws-sw-sec-head {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      padding: 6px 4px 4px;
+      cursor: pointer;
+      user-select: none;
+    }}
+    .ws-sw-item {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      text-align: left;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 8px 10px;
+      font: inherit;
+      font-size: 13px;
+      cursor: pointer;
+    }}
+    .ws-sw-item.active {{
+      border-color: var(--accent, #3b82f6);
+      background: var(--bg);
+      font-weight: 600;
+    }}
+    .ws-sw-more {{
+      border: 0;
+      background: transparent;
+      color: var(--accent, #3b82f6);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 6px;
+      text-align: left;
+      cursor: pointer;
+    }}
+    @media (min-width: 640px) {{
+      #ws-switcher-overlay {{ align-items: center; }}
+    }}
     #chat-sync-mode {{ flex: 0 0 auto; width: auto; max-width: 132px; }}
     .chat-box {{
       flex: 1 1 auto;
@@ -1186,6 +1294,13 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     <div class="topbar-row">
       <button type="button" class="btn icon-btn menu-btn" id="btn-menu-toggle" aria-expanded="false" aria-controls="nav-menu" title="Menu">☰<span class="busy-dot" id="menu-busy-dot"></span></button>
       <select id="chat-project-select" aria-label="Active Project"></select>
+      <button type="button" id="btn-ws-switcher" aria-label="Switch workspace" aria-haspopup="dialog" aria-expanded="false">
+        <span class="ws-sw-lbl" id="ws-sw-cur-label">📁 default</span>
+        <span style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
+          <span id="ws-sw-busy-dot" style="display:none;width:7px;height:7px;border-radius:999px;background:#f59e0b;"></span>
+          <span class="muted" style="font-size:11px;">▾</span>
+        </span>
+      </button>
       <a id="btn-proj-app-link" class="btn compact" target="_blank" rel="noopener noreferrer" style="display:none;flex:0 0 auto;text-decoration:none;" title="Open project web app">🌐</a>
       <select id="chat-sync-mode" aria-label="Telegram Sync Mode">
         <option value="summary">TG: Summary</option>
@@ -1689,6 +1804,21 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       <div id="auth-error" style="color:#ef4444;font-size:12px;margin-top:6px;display:none;"></div>
       <div class="btn-row" style="margin-top:10px;">
         <button type="button" class="btn primary btn-full-mobile" id="btn-auth-submit">Unlock</button>
+      </div>
+    </div>
+  </div>
+  <div id="ws-switcher-overlay" role="dialog" aria-modal="true" aria-label="Switch workspace">
+    <div class="ws-sw-sheet">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+        <strong style="font-size:14px;">Switch Workspace</strong>
+        <button type="button" class="btn icon-btn" id="btn-ws-sw-close" aria-label="Close">✕</button>
+      </div>
+      <input id="ws-sw-search" type="search" placeholder="Search bots &amp; projects..." autocomplete="off" />
+      <div id="ws-sw-list" class="ws-sw-list"></div>
+      <div style="display:flex;gap:6px;padding-top:8px;border-top:1px solid var(--border);">
+        <button type="button" class="btn compact primary" id="btn-ws-sw-new-bot" style="flex:1 1 0;">🤖 New Bot</button>
+        <button type="button" class="btn compact" id="btn-ws-sw-new-proj" style="flex:1 1 0;">📁 New Project</button>
+        <button type="button" class="btn compact" id="btn-ws-sw-board" style="flex:0 0 auto;">🎛️ Board</button>
       </div>
     </div>
   </div>
@@ -2322,7 +2452,168 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         chatSel.value = state.activeProject;
       }}
       updateActiveProjectAppLink();
+      updateWsSwitcherTrigger();
+      if (document.getElementById("ws-switcher-overlay")?.classList.contains("open")) {{
+        renderWsSwitcherList();
+      }}
     }}
+
+    const WS_LRU_KEY = "agy_ws_lru_v1";
+    const WS_COLLAPSE_KEY = "agy_ws_sec_collapsed_v1";
+    const wsExpandedSections = {{ bot: false, project: false }};
+
+    function _loadWsMap(key) {{
+      try {{
+        const raw = localStorage.getItem(key);
+        const obj = raw ? JSON.parse(raw) : {{}};
+        return (obj && typeof obj === "object") ? obj : {{}};
+      }} catch (_e) {{ return {{}}; }}
+    }}
+
+    function _touchWsLru(name) {{
+      if (!name) return;
+      try {{
+        const m = _loadWsMap(WS_LRU_KEY);
+        m[name] = Date.now() / 1000;
+        localStorage.setItem(WS_LRU_KEY, JSON.stringify(m));
+      }} catch (_e) {{}}
+    }}
+
+    function _getWsLruScore(p, localMap) {{
+      const srvTs = Number((p && p.last_active_at) || 0);
+      const locTs = Number(localMap[p && p.name] || 0);
+      return Math.max(srvTs, locTs);
+    }}
+
+    function updateWsSwitcherTrigger() {{
+      const lbl = document.getElementById("ws-sw-cur-label");
+      const dot = document.getElementById("ws-sw-busy-dot");
+      const cur = state.activeProject || "";
+      const list = state.projectsList || [];
+      const pObj = list.find((p) => p.name === cur);
+      const isBot = pObj && (pObj.project_type || "project") === "bot";
+      const ico = isBot ? "🤖" : "📁";
+      const runningHere = cur && state.runningProjects.has(cur);
+      if (lbl) lbl.textContent = cur ? `${{runningHere ? "⏳ " : ""}}${{ico}} ${{cur}}` : "📁 default";
+      if (dot) {{
+        const otherRunning = Array.from(state.runningProjects || []).some((n) => n !== cur);
+        dot.style.display = otherRunning ? "inline-block" : "none";
+      }}
+    }}
+
+    function renderWsSwitcherList() {{
+      const host = document.getElementById("ws-sw-list");
+      if (!host) return;
+      const q = (document.getElementById("ws-sw-search")?.value || "").trim().toLowerCase();
+      const projects = state.projectsList || [];
+      const localLru = _loadWsMap(WS_LRU_KEY);
+      const collapsed = _loadWsMap(WS_COLLAPSE_KEY);
+      const sortLru = (arr) => arr.slice().sort((a, b) => _getWsLruScore(b, localLru) - _getWsLruScore(a, localLru));
+
+      const matchQ = (p) => !q || String(p.name || "").toLowerCase().includes(q) || String(p.role || "").toLowerCase().includes(q);
+      const bots = sortLru(projects.filter((p) => (p.project_type || "project") === "bot" && matchQ(p)));
+      const projs = sortLru(projects.filter((p) => (p.project_type || "project") !== "bot" && matchQ(p)));
+
+      const renderSec = (secKey, title, items, ico) => {{
+        if (!items.length) return "";
+        const isCollapsed = !q && !!collapsed[secKey];
+        const isExpanded = !!q || !!wsExpandedSections[secKey];
+        const visible = isCollapsed ? [] : (isExpanded ? items : items.slice(0, 3));
+        const hiddenCount = items.length - visible.length;
+        let html = `<button type="button" class="ws-sw-sec-head" data-sec="${{secKey}}"><span>${{ico}} ${{title}} (${{items.length}})</span><span>${{isCollapsed ? "▸" : "▾"}}</span></button>`;
+        if (!isCollapsed) {{
+          html += visible.map((p) => {{
+            const isAct = p.name === state.activeProject;
+            const isRun = state.runningProjects.has(p.name);
+            const statusTag = isRun ? "⏳" : (p.status === "paused" ? "⏸️" : (p.status === "stopped" ? "⏹️" : ""));
+            return `<button type="button" class="ws-sw-item ${{isAct ? "active" : ""}}" data-proj="${{esc(p.name)}}">
+              <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                <span>${{ico}}</span>
+                <span style="overflow:hidden;text-overflow:ellipsis;">${{esc(p.name)}}</span>
+                ${{statusTag ? `<span>${{statusTag}}</span>` : ""}}
+              </span>
+              <span class="muted" style="font-size:12px;flex-shrink:0;">${{isAct ? "✓" : ""}}</span>
+            </button>`;
+          }}).join("");
+          if (!q && items.length > 3) {{
+            html += `<button type="button" class="ws-sw-more" data-more="${{secKey}}">${{isExpanded ? "Show less" : `Show more (+${{hiddenCount}})`}}</button>`;
+          }}
+        }}
+        return html;
+      }};
+
+      const html = renderSec("bot", "Bots", bots, "🤖") + renderSec("project", "Projects", projs, "📁");
+      host.innerHTML = html || '<div class="muted" style="padding:12px;text-align:center;font-size:12px;">No matching workspaces.</div>';
+
+      host.querySelectorAll(".ws-sw-sec-head").forEach((btn) => {{
+        btn.addEventListener("click", () => {{
+          const k = btn.dataset.sec;
+          const m = _loadWsMap(WS_COLLAPSE_KEY);
+          m[k] = !m[k];
+          try {{ localStorage.setItem(WS_COLLAPSE_KEY, JSON.stringify(m)); }} catch (_e) {{}}
+          renderWsSwitcherList();
+        }});
+      }});
+      host.querySelectorAll(".ws-sw-more").forEach((btn) => {{
+        btn.addEventListener("click", () => {{
+          const k = btn.dataset.more;
+          wsExpandedSections[k] = !wsExpandedSections[k];
+          renderWsSwitcherList();
+        }});
+      }});
+      host.querySelectorAll(".ws-sw-item").forEach((btn) => {{
+        btn.addEventListener("click", () => {{
+          const target = btn.dataset.proj;
+          if (!target) return;
+          _touchWsLru(target);
+          closeWsSwitcher();
+          const sel = document.getElementById("chat-project-select");
+          if (sel) {{
+            sel.value = target;
+            sel.dispatchEvent(new Event("change"));
+          }}
+        }});
+      }});
+    }}
+
+    function openWsSwitcher() {{
+      const ov = document.getElementById("ws-switcher-overlay");
+      const btn = document.getElementById("btn-ws-switcher");
+      const inp = document.getElementById("ws-sw-search");
+      if (!ov) return;
+      if (inp) inp.value = "";
+      renderWsSwitcherList();
+      ov.classList.add("open");
+      if (btn) btn.setAttribute("aria-expanded", "true");
+      setTimeout(() => inp && inp.focus(), 60);
+    }}
+
+    function closeWsSwitcher() {{
+      const ov = document.getElementById("ws-switcher-overlay");
+      const btn = document.getElementById("btn-ws-switcher");
+      if (ov) ov.classList.remove("open");
+      if (btn) btn.setAttribute("aria-expanded", "false");
+    }}
+
+    document.getElementById("btn-ws-switcher")?.addEventListener("click", openWsSwitcher);
+    document.getElementById("btn-ws-sw-close")?.addEventListener("click", closeWsSwitcher);
+    document.getElementById("ws-switcher-overlay")?.addEventListener("click", (e) => {{
+      if (e.target && e.target.id === "ws-switcher-overlay") closeWsSwitcher();
+    }});
+    document.getElementById("ws-sw-search")?.addEventListener("input", renderWsSwitcherList);
+    document.getElementById("btn-ws-sw-new-bot")?.addEventListener("click", () => {{
+      closeWsSwitcher();
+      setHashRoute("new-bot");
+      setTimeout(() => document.getElementById("new-bot-name")?.focus(), 80);
+    }});
+    document.getElementById("btn-ws-sw-new-proj")?.addEventListener("click", () => {{
+      closeWsSwitcher();
+      setHashRoute("new-project");
+    }});
+    document.getElementById("btn-ws-sw-board")?.addEventListener("click", () => {{
+      closeWsSwitcher();
+      setHashRoute("board");
+    }});
 
     function renderAll(res) {{
       state.runningProjects = new Set(res.running_projects || []);
@@ -3783,6 +4074,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     document.getElementById("btn-files-refresh").addEventListener("click", () => loadFiles(state.filesPath || ""));
 
     document.getElementById("chat-project-select").addEventListener("change", async (e) => {{
+      _touchWsLru(e.target.value);
+      updateWsSwitcherTrigger();
       const val = e.target.value;
       state.activeProject = val;
       state.filesPath = "";

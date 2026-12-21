@@ -497,6 +497,7 @@ class WebUIServer:
                 proj["effective_model"] = session.get_model(project_name=pname, default=def_model) or ""
                 proj["effective_effort"] = session.get_effort(project_name=pname, default=def_effort) or ""
                 proj["permission_preset"] = session.get_permission_preset(project_name=pname, default=def_perm)
+                proj["last_active_at"] = float(pmeta.get("last_active_at") or 0.0)
         if projects and hasattr(self.bot, "control_plane"):
             cp_ref = self.bot.control_plane
             gw_port = int(self.port or 8765)
