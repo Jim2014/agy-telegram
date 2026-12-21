@@ -604,11 +604,11 @@ async def test_playwright_mobile_fullscreen_menu_subpages_and_quota(
                 menu_text = await page.locator("#nav-menu").inner_text()
                 assert "conv=" not in menu_text and "conv" not in menu_text.lower().split()
 
-                # Quota (remaining, used, and reset time) is visible right in the menu, with warning color when low
+                # Compact quota bars (Wk / 5h) are visible inline inside the Usage & Quota menu button
                 await page.locator("#menu-quota .quota-row").first.wait_for(state="visible", timeout=5000)
                 menu_quota_text = await page.locator("#menu-quota").inner_text()
-                assert "56% left" in menu_quota_text
-                assert "Resets " in menu_quota_text
+                assert "56%" in menu_quota_text
+                assert "8%" in menu_quota_text
                 assert await page.locator("#menu-quota .quota-fill.crit").count() == 1
                 assert await no_overflow()
 

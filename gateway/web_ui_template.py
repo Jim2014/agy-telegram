@@ -1170,17 +1170,32 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         <span id="global-busy-pill" class="status-pill">Idle</span>
         <button type="button" class="btn icon-btn menu-btn" id="btn-menu-close" aria-label="Close menu" title="Close">✕</button>
       </div>
-      <div id="menu-quota" class="menu-quota"></div>
+      <div class="meta muted" style="font-size:11px;font-weight:600;margin:2px 0 4px;">Current Workspace</div>
+      <button type="button" class="menu-item menu-item-wide" id="btn-menu-cur-workspace" style="width:100%;margin-bottom:8px;">
+        <span class="mi-ico" id="menu-cur-ws-ico">📁</span>
+        <span class="mi-txt">
+          <span class="mi-lbl" id="menu-cur-ws-name">Workspace</span>
+          <span class="mi-sub">Settings · Files · Activity</span>
+        </span>
+      </button>
       <div style="display:flex;gap:8px;margin-bottom:10px;">
         <button type="button" class="btn primary" id="btn-menu-new-bot" style="flex:1 1 0;">🤖 New Bot</button>
         <button type="button" class="btn" id="btn-menu-new-project" style="flex:1 1 0;">📁 New Project</button>
       </div>
-      <div class="nav-menu-list" role="tablist" aria-label="Workspace Sections">
+      <div class="meta muted" style="font-size:11px;font-weight:600;margin:4px 0 4px;">Global</div>
+      <div class="nav-menu-list" role="tablist" aria-label="Global Sections">
         <button type="button" class="menu-item tab-btn" role="tab" id="tab-board" aria-selected="false" data-tab="board"><span class="mi-ico">🎛️</span><span class="mi-txt"><span class="mi-lbl">Board</span><span class="mi-sub">Bots &amp; projects</span></span></button>
         <button type="button" class="menu-item tab-btn" role="tab" id="tab-schedules" aria-selected="false" data-tab="schedules"><span class="mi-ico">⏰</span><span class="mi-txt"><span class="mi-lbl">Tasks</span><span class="mi-sub">Schedules &amp; digest</span></span></button>
-        <button type="button" class="menu-item tab-btn" role="tab" id="tab-files" aria-selected="false" data-tab="files"><span class="mi-ico">📁</span><span class="mi-txt"><span class="mi-lbl">Files</span><span class="mi-sub">Browse workspace</span></span></button>
-        <button type="button" class="menu-item tab-btn" role="tab" id="tab-settings" aria-selected="false" data-tab="settings"><span class="mi-ico">⚙️</span><span class="mi-txt"><span class="mi-lbl">Settings</span><span class="mi-sub">Model, storage, access</span></span></button>
-        <button type="button" class="menu-item tab-btn menu-item-wide" role="tab" id="tab-usage" aria-selected="false" data-tab="usage"><span class="mi-ico">📊</span><span class="mi-txt"><span class="mi-lbl">Usage &amp; Quota</span><span class="mi-sub">Limits, credits, tokens</span></span></button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-files" aria-selected="false" data-tab="files"><span class="mi-ico">📁</span><span class="mi-txt"><span class="mi-lbl">Files</span><span class="mi-sub">Active workspace</span></span></button>
+        <button type="button" class="menu-item tab-btn" role="tab" id="tab-settings" aria-selected="false" data-tab="settings"><span class="mi-ico">⚙️</span><span class="mi-txt"><span class="mi-lbl">Settings</span><span class="mi-sub">Global defaults &amp; API</span></span></button>
+        <button type="button" class="menu-item tab-btn menu-item-wide" role="tab" id="tab-usage" aria-selected="false" data-tab="usage" style="align-items:center;">
+          <span class="mi-ico">📊</span>
+          <span class="mi-txt" style="flex:1 1 auto;min-width:0;">
+            <span class="mi-lbl">Usage &amp; Quota</span>
+            <span class="mi-sub" id="menu-usage-sub">Limits, credits, tokens</span>
+            <div id="menu-quota" class="menu-quota" style="margin:4px 0 0;"></div>
+          </span>
+        </button>
       </div>
       <details id="menu-more-details" style="margin-top:8px;">
         <summary class="muted" style="cursor:pointer;font-size:12px;padding:6px 4px;user-select:none;">More Tools</summary>
@@ -1266,6 +1281,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           </details>
         </div>
       </div>
+
+      <div id="ws-pane-files" style="display:none;"></div>
 
       <div id="ws-pane-activity" style="display:none;">
         <div class="card" id="ws-activity-summary"></div>
@@ -1452,15 +1469,17 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     <!-- FILES PANEL -->
     <section id="panel-files" class="panel" role="tabpanel">
-      <div class="section-head">
-        <h2>📁 Workspace Files</h2>
-        <div style="display:flex;gap:6px;">
-          <button type="button" class="btn compact" id="btn-files-up">⬆️ Up</button>
-          <button type="button" class="btn compact" id="btn-files-refresh">🔄</button>
+      <div id="files-browser-wrap">
+        <div class="section-head">
+          <h2>📁 Workspace Files</h2>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn compact" id="btn-files-up">⬆️ Up</button>
+            <button type="button" class="btn compact" id="btn-files-refresh">🔄</button>
+          </div>
         </div>
+        <div id="files-breadcrumb" class="card mono" style="padding:7px 10px;font-size:12px;">/</div>
+        <div id="files-list"></div>
       </div>
-      <div id="files-breadcrumb" class="card mono" style="padding:7px 10px;font-size:12px;">/</div>
-      <div id="files-list"></div>
     </section>
 
     <!-- SETTINGS PANEL -->
@@ -2121,6 +2140,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           loadChatHistory();
         }}
       }} else if (tab === "files") {{
+        const wrap = document.getElementById("files-browser-wrap");
+        const pf = document.getElementById("panel-files");
+        if (wrap && pf && wrap.parentElement !== pf) pf.appendChild(wrap);
         loadFiles(state.filesPath || "");
       }} else if (tab === "workspace") {{
         renderWorkspacePanel(projOverride || state.activeProject || "", state.wsSubTab || "settings");
@@ -3209,11 +3231,39 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     window.loadMenuQuota = async function() {{
       const host = document.getElementById("menu-quota");
+      const sub = document.getElementById("menu-usage-sub");
       if (!host) return;
       try {{
         const res = await apiFetch("/api/usage");
         const groups = (res.quota || {{}}).groups || [];
-        host.innerHTML = groups.length ? renderQuotaGroups(groups, true) : "";
+        if (!groups.length) {{
+          host.innerHTML = "";
+          if (sub) sub.style.display = "";
+          return;
+        }}
+        const g = groups[0];
+        const buckets = (g && g.buckets) || [];
+        const items = buckets.slice(0, 2).map((b) => {{
+          const rawPct = b.remaining_pct !== undefined && b.remaining_pct !== null
+            ? Number(b.remaining_pct)
+            : Number(b.remaining_fraction ?? 1) * 100;
+          const pct = Math.max(0, Math.min(100, Math.round(rawPct)));
+          const isLow = pct <= 10;
+          const isWarn = !isLow && pct <= 30;
+          const cls = isLow ? "crit" : (isWarn ? "warn" : "");
+          const rawName = String(b.name || "");
+          const shortLbl = /5|five/i.test(rawName) ? "5h" : (/week/i.test(rawName) ? "Wk" : rawName.slice(0, 6));
+          return `
+            <div class="quota-row" style="display:flex;align-items:center;gap:6px;margin:2px 0;font-size:11px;">
+              <span class="muted" style="min-width:20px;">${{esc(shortLbl)}}</span>
+              <span class="quota-bar" style="flex:1 1 auto;height:5px;margin:0;">
+                <span class="quota-fill ${{cls}}" style="display:block;height:100%;width:${{pct}}%;"></span>
+              </span>
+              <span class="mono" style="min-width:30px;text-align:right;">${{pct}}%</span>
+            </div>`;
+        }}).join("");
+        host.innerHTML = items;
+        if (sub) sub.style.display = items ? "none" : "";
       }} catch (err) {{ /* menu stays usable without quota */ }}
     }};
 
@@ -3387,15 +3437,23 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }}
 
     function setWorkspaceSubTab(subTab) {{
-      const t = subTab === "activity" ? "activity" : "settings";
+      const t = (subTab === "activity" || subTab === "files") ? subTab : "settings";
       state.wsSubTab = t;
       for (const btn of document.querySelectorAll("#ws-subtabs .seg-tab")) {{
         btn.classList.toggle("active", btn.dataset.wstab === t);
       }}
       const sPane = document.getElementById("ws-pane-settings");
+      const fPane = document.getElementById("ws-pane-files");
       const aPane = document.getElementById("ws-pane-activity");
       if (sPane) sPane.style.display = t === "settings" ? "block" : "none";
+      if (fPane) fPane.style.display = t === "files" ? "block" : "none";
       if (aPane) aPane.style.display = t === "activity" ? "block" : "none";
+      if (t === "files") {{
+        const wrap = document.getElementById("files-browser-wrap");
+        if (wrap && fPane && wrap.parentElement !== fPane) fPane.appendChild(wrap);
+        state.filesPath = state.filesPath || "";
+        loadFiles(state.filesPath);
+      }}
     }}
 
     async function renderWorkspacePanel(projName, subTab = "settings") {{
@@ -3514,6 +3572,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     window.openProjectSettingsModal = async function(projName, subTab = "settings") {{
       const proj = (projName || state.activeProject || document.getElementById("chat-project-select")?.value || "").trim();
       if (!proj) return;
+      state.workspaceReturnTab = state.activeTab === "board" ? "board" : "chat";
       state.workspaceProject = proj;
       state.activeProject = proj;
       state.wsSubTab = subTab || "settings";
@@ -3522,15 +3581,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     for (const btn of document.querySelectorAll("#ws-subtabs .seg-tab")) {{
       btn.addEventListener("click", () => {{
-        const t = btn.dataset.wstab;
-        const proj = state.workspaceProject || state.activeProject || "";
-        if (t === "files") {{
-          if (proj) state.activeProject = proj;
-          state.filesPath = "";
-          setHashRoute("files", proj);
-          return;
-        }}
-        setWorkspaceSubTab(t);
+        setWorkspaceSubTab(btn.dataset.wstab);
       }});
     }}
     document.getElementById("btn-ws-open-chat")?.addEventListener("click", () => {{
@@ -3577,11 +3628,28 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       btn.setAttribute("aria-expanded", open ? "true" : "false");
       if (open) {{
         menu.scrollTop = 0;
+        const curName = state.activeProject || "";
+        const pObj = ((state.data && state.data.projects) || []).find((p) => p.name === curName);
+        const isBot = pObj && String(pObj.project_type || "project").toLowerCase() === "bot";
+        const wsNameEl = document.getElementById("menu-cur-ws-name");
+        const wsIcoEl = document.getElementById("menu-cur-ws-ico");
+        if (wsNameEl) wsNameEl.textContent = curName || "Workspace";
+        if (wsIcoEl) wsIcoEl.textContent = isBot ? "🤖" : "📁";
         loadMenuQuota();
       }}
     }}
 
+    document.getElementById("btn-menu-cur-workspace")?.addEventListener("click", () => {{
+      setMenuOpen(false);
+      openProjectSettingsModal(state.activeProject || "", "settings");
+    }});
+
     function goBackToMenu() {{
+      if (state.activeTab === "workspace" && state.workspaceReturnTab) {{
+        const ret = state.workspaceReturnTab;
+        setHashRoute(ret, ret === "chat" ? (state.activeProject || "") : "");
+        return;
+      }}
       setMenuOpen(true);
     }}
 
