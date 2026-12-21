@@ -2318,6 +2318,16 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       syncTopbarHeight();
       if (projOverride) {{
         state.activeProject = projOverride;
+        const _sel = document.getElementById("chat-project-select");
+        if (_sel) _sel.value = projOverride;
+        if (typeof updateWsSwitcherTrigger === "function") updateWsSwitcherTrigger();
+        if (typeof updateActiveProjectAppLink === "function") updateActiveProjectAppLink();
+        const _syncSel = document.getElementById("chat-sync-mode");
+        if (_syncSel && state.data) {{
+          const _pObj = (state.data.projects || []).find((p) => p.name === projOverride);
+          const _sm = (_pObj && _pObj.telegram_sync_mode) || state.data.telegram_sync_mode || "summary";
+          _syncSel.value = ["summary", "link_only", "full", "off"].includes(_sm) ? _sm : "off";
+        }}
       }}
       if (tab === "chat") {{
         const curProj = state.activeProject || document.getElementById("chat-project-select").value || "";
@@ -5154,6 +5164,12 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }});
 
     syncTopbarHeight();
+    if (window.location.hash) {{
+      const _parts = window.location.hash.replace(/^#\\/?/, "").split("/").filter(Boolean);
+      if ((_parts[0] === "chat" || _parts[0] === "workspace") && _parts[1]) {{
+        state.activeProject = decodeURIComponent(_parts[1]);
+      }}
+    }}
     refreshState().then(() => {{
       applyHashRoute();
       if (state.data) connectEventStream();
