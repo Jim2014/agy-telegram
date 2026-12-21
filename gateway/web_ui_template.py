@@ -1212,10 +1212,68 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         </div>
       </div>
       <div id="board-projects"></div>
-      <div class="section-head">
-        <h2>Recent Bus &amp; Control Events</h2>
+      <details id="board-events-details" style="margin-top:12px;">
+        <summary class="muted" style="cursor:pointer;font-size:12px;padding:6px 2px;user-select:none;">Recent Bus &amp; Control Events (global)</summary>
+        <div id="board-events" style="margin-top:6px;"></div>
+      </details>
+    </section>
+
+    <!-- FULL-SCREEN WORKSPACE PANEL (3 TABS: Settings / Files / Activity) -->
+    <section id="panel-workspace" class="panel" role="tabpanel">
+      <div class="seg-tabs" id="ws-subtabs" style="margin-bottom:10px;">
+        <button type="button" class="seg-tab active" data-wstab="settings">⚙️ Settings</button>
+        <button type="button" class="seg-tab" data-wstab="files">📁 Files</button>
+        <button type="button" class="seg-tab" data-wstab="activity">📊 Activity</button>
       </div>
-      <div id="board-events"></div>
+
+      <div id="ws-pane-settings">
+        <div class="card">
+          <div class="settings-hint" id="proj-settings-hint" style="margin:0 0 12px;">
+            Overrides apply only to this workspace. Choose <b>Inherit global default</b> to follow Settings.
+          </div>
+          <div class="settings-field">
+            <label for="proj-settings-model">Model</label>
+            <select id="proj-settings-model"><option value="">Inherit global default</option></select>
+          </div>
+          <div class="settings-field">
+            <label for="proj-settings-effort">Reasoning Effort</label>
+            <select id="proj-settings-effort">
+              <option value="">Inherit global default</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+            </select>
+          </div>
+          <div class="settings-field">
+            <label for="proj-settings-perm">Permissions</label>
+            <select id="proj-settings-perm">
+              <option value="auto">auto (sandboxed)</option>
+              <option value="turbo">turbo (no prompts)</option>
+              <option value="ask">ask (confirm tools)</option>
+            </select>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
+            <button type="button" class="btn compact danger" id="btn-proj-settings-reset">🧹 Reset Conversation</button>
+            <button type="button" class="btn compact primary" id="btn-ws-open-chat">💬 Open Chat</button>
+          </div>
+        </div>
+        <div class="card" style="margin-top:10px;">
+          <details id="proj-settings-manage" open>
+            <summary class="muted" style="cursor:pointer;font-size:12px;user-select:none;">Manage workspace</summary>
+            <div id="proj-settings-path" class="meta mono muted" style="margin:8px 0 6px;word-break:break-all;font-size:11px;"></div>
+            <div id="proj-settings-meta" class="meta muted" style="margin:0 0 8px;font-size:11px;"></div>
+            <div class="btn-row" id="proj-settings-manage-btns"></div>
+          </details>
+        </div>
+      </div>
+
+      <div id="ws-pane-activity" style="display:none;">
+        <div class="card" id="ws-activity-summary"></div>
+        <div class="section-head" style="margin-top:10px;"><h2>Scheduled Tasks</h2></div>
+        <div id="ws-activity-schedules"></div>
+        <div class="section-head" style="margin-top:10px;"><h2>Workspace Events</h2></div>
+        <div id="ws-activity-events"></div>
+      </div>
     </section>
 
     <!-- NEW BOT FULL-SCREEN SUB-PAGE -->
@@ -1575,48 +1633,6 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       <div class="btn-row" style="margin-top:10px;">
         <button type="button" class="btn primary btn-full-mobile" id="btn-auth-submit">Unlock</button>
       </div>
-    </div>
-  </div>
-  <div id="proj-settings-overlay" role="dialog" aria-modal="true" aria-labelledby="proj-settings-title">
-    <div class="proj-settings-sheet">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-        <h3 id="proj-settings-title" style="margin:0;font-size:15px;">⚙️ Session Settings</h3>
-        <button type="button" class="btn icon-btn" id="btn-proj-settings-close" aria-label="Close">✕</button>
-      </div>
-      <div class="settings-hint" id="proj-settings-hint" style="margin:0 0 12px;">
-        Overrides apply only to this workspace. Choose <b>Inherit global default</b> to follow Settings.
-      </div>
-      <div class="settings-field">
-        <label for="proj-settings-model">Model</label>
-        <select id="proj-settings-model"><option value="">Inherit global default</option></select>
-      </div>
-      <div class="settings-field">
-        <label for="proj-settings-effort">Reasoning Effort</label>
-        <select id="proj-settings-effort">
-          <option value="">Inherit global default</option>
-          <option value="low">Low</option>
-          <option value="medium">Medium</option>
-          <option value="high">High</option>
-        </select>
-      </div>
-      <div class="settings-field">
-        <label for="proj-settings-perm">Permissions</label>
-        <select id="proj-settings-perm">
-          <option value="auto">auto (sandboxed)</option>
-          <option value="turbo">turbo (no prompts)</option>
-          <option value="ask">ask (confirm tools)</option>
-        </select>
-      </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
-        <button type="button" class="btn compact danger" id="btn-proj-settings-reset">🧹 Reset Conversation</button>
-        <button type="button" class="btn compact" id="btn-proj-settings-done">Done</button>
-      </div>
-      <details id="proj-settings-manage" style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border);">
-        <summary class="muted" style="cursor:pointer;font-size:12px;user-select:none;">Manage workspace</summary>
-        <div id="proj-settings-path" class="meta mono muted" style="margin:8px 0 6px;word-break:break-all;font-size:11px;"></div>
-        <div id="proj-settings-meta" class="meta muted" style="margin:0 0 8px;font-size:11px;"></div>
-        <div class="btn-row" id="proj-settings-manage-btns"></div>
-      </details>
     </div>
   </div>
   <div id="toast"></div>
@@ -2063,6 +2079,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
 
     const PAGE_TITLES = {{
       board: "🎛️ Board",
+      workspace: "⚙️ Workspace",
       "new-project": "📁 New Project",
       "new-bot": "🤖 New Bot",
       files: "📁 Files",
@@ -2074,7 +2091,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }};
 
     function selectTab(tab, projOverride = "") {{
-      const valid = ["board", "new-project", "new-bot", "chat", "files", "schedules", "reports", "skills", "settings", "usage"];
+      const valid = ["board", "workspace", "new-project", "new-bot", "chat", "files", "schedules", "reports", "skills", "settings", "usage"];
       if (!valid.includes(tab)) tab = "chat";
       state.activeTab = tab;
       document.body.classList.toggle("tab-chat", tab === "chat");
@@ -2105,6 +2122,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         }}
       }} else if (tab === "files") {{
         loadFiles(state.filesPath || "");
+      }} else if (tab === "workspace") {{
+        renderWorkspacePanel(projOverride || state.activeProject || "", state.wsSubTab || "settings");
       }} else if (tab === "reports") {{
         loadReportsAndLogs();
       }} else if (tab === "skills") {{
@@ -3364,27 +3383,38 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
     }}
 
     function closeProjectSettingsModal() {{
-      document.getElementById("proj-settings-overlay")?.classList.remove("open");
+      setHashRoute("chat", state.activeProject || "");
     }}
 
-    window.openProjectSettingsModal = async function(projName) {{
+    function setWorkspaceSubTab(subTab) {{
+      const t = subTab === "activity" ? "activity" : "settings";
+      state.wsSubTab = t;
+      for (const btn of document.querySelectorAll("#ws-subtabs .seg-tab")) {{
+        btn.classList.toggle("active", btn.dataset.wstab === t);
+      }}
+      const sPane = document.getElementById("ws-pane-settings");
+      const aPane = document.getElementById("ws-pane-activity");
+      if (sPane) sPane.style.display = t === "settings" ? "block" : "none";
+      if (aPane) aPane.style.display = t === "activity" ? "block" : "none";
+    }}
+
+    async function renderWorkspacePanel(projName, subTab = "settings") {{
       const proj = (projName || state.activeProject || document.getElementById("chat-project-select")?.value || "").trim();
       if (!proj) return;
+      state.workspaceProject = proj;
+      state.activeProject = proj;
       await loadModelsList(false);
       const list = (state.data && state.data.projects) || [];
       const pObj = list.find((p) => p.name === proj) || {{ name: proj, project_type: "project" }};
       const isBot = String(pObj.project_type || "project").toLowerCase() === "bot";
-      const titleEl = document.getElementById("proj-settings-title");
+      const subTitle = document.getElementById("subbar-title");
+      if (subTitle) subTitle.textContent = `${{isBot ? "🤖" : "📁"}} ${{proj}}`;
       const hintEl = document.getElementById("proj-settings-hint");
       const mSel = document.getElementById("proj-settings-model");
       const eSel = document.getElementById("proj-settings-effort");
       const pSel = document.getElementById("proj-settings-perm");
-      const overlay = document.getElementById("proj-settings-overlay");
-      if (!overlay) return;
-      overlay.dataset.project = proj;
       const gModel = (state.data && state.data.model) || "default";
       const gEffort = (state.data && state.data.effort) || "default";
-      if (titleEl) titleEl.textContent = `${{isBot ? "🤖 Bot" : "📁 Project"}} Settings: ${{proj}}`;
       if (hintEl) hintEl.innerHTML = `Overrides apply only to <b>${{esc(proj)}}</b>. Inherit follows global Settings (<code>${{esc(gModel)}}</code> · <code>${{esc(gEffort)}}</code>).`;
       if (mSel) {{
         const curOv = String(pObj.model_override || "").trim();
@@ -3411,14 +3441,12 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       const managePathEl = document.getElementById("proj-settings-path");
       const manageMetaEl = document.getElementById("proj-settings-meta");
       const manageBtnsEl = document.getElementById("proj-settings-manage-btns");
-      const manageDetailsEl = document.getElementById("proj-settings-manage");
-      if (manageDetailsEl) manageDetailsEl.open = false;
       if (managePathEl) managePathEl.textContent = pObj.path || "";
       if (manageMetaEl) {{
         const statusTxt = pObj.status || "active";
         const ruleTxt = pObj.rule_installed ? "Rule Ready" : "No Rule";
         const portTxt = Number(pObj.service_port || 0) > 0 ? ` · Port :${{Number(pObj.service_port)}}` : "";
-        manageMetaEl.textContent = `Status: ${{statusTxt}} · ${{ruleTxt}}${{portTxt}}`;
+        manageMetaEl.textContent = `Type: ${{isBot ? "bot" : "project"}} · Status: ${{statusTxt}} · ${{ruleTxt}}${{portTxt}}`;
       }}
       if (manageBtnsEl) {{
         const nextType = isBot ? "project" : "bot";
@@ -3428,40 +3456,103 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         const safeRoleJs = esc(pObj.role || "").replace(/'/g, "\\'");
         const safeDescJs = esc(pObj.service_desc || "").replace(/'/g, "\\'");
         manageBtnsEl.innerHTML = `
-          <button type="button" class="btn compact" onclick="toggleProjectType('${{safeNameJs}}', '${{nextType}}'); closeProjectSettingsModal();">${{isBot ? "📁 Switch to Project" : "🤖 Switch to Bot"}}</button>
-          <button type="button" class="btn compact" onclick="setProjectStatus('${{safeNameJs}}', '${{nextStatus}}'); closeProjectSettingsModal();">${{toggleLabel}}</button>
-          ${{(pObj.status || "active") !== "stopped" ? `<button type="button" class="btn compact danger" onclick="setProjectStatus('${{safeNameJs}}', 'stopped'); closeProjectSettingsModal();">🛑 Stop</button>` : ""}}
-          <button type="button" class="btn compact" onclick="editProjectRole('${{safeNameJs}}', '${{safeRoleJs}}'); closeProjectSettingsModal();">🏷️ Role</button>
-          <button type="button" class="btn compact" onclick="editProjectService('${{safeNameJs}}', ${{Number(pObj.service_port || 0)}}, '${{safeDescJs}}'); closeProjectSettingsModal();">🔌 Port</button>
-          <button type="button" class="btn compact" onclick="initProjectRule('${{safeNameJs}}'); closeProjectSettingsModal();">🧩 Sync Rule</button>
-          <button type="button" class="btn compact danger" onclick="deleteProject('${{safeNameJs}}'); closeProjectSettingsModal();">🗑 Delete</button>
+          <button type="button" class="btn compact" onclick="toggleProjectType('${{safeNameJs}}', '${{nextType}}')">${{isBot ? "📁 Switch to Project" : "🤖 Switch to Bot"}}</button>
+          <button type="button" class="btn compact" onclick="setProjectStatus('${{safeNameJs}}', '${{nextStatus}}')">${{toggleLabel}}</button>
+          ${{(pObj.status || "active") !== "stopped" ? `<button type="button" class="btn compact danger" onclick="setProjectStatus('${{safeNameJs}}', 'stopped')">🛑 Stop</button>` : ""}}
+          <button type="button" class="btn compact" onclick="editProjectRole('${{safeNameJs}}', '${{safeRoleJs}}')">🏷️ Role</button>
+          <button type="button" class="btn compact" onclick="editProjectService('${{safeNameJs}}', ${{Number(pObj.service_port || 0)}}, '${{safeDescJs}}')">🔌 Port</button>
+          <button type="button" class="btn compact" onclick="initProjectRule('${{safeNameJs}}')">🧩 Sync Rule</button>
+          <button type="button" class="btn compact danger" onclick="deleteProject('${{safeNameJs}}').then(() => setHashRoute('board'))">🗑 Delete</button>
         `;
       }}
-      overlay.classList.add("open");
+
+      // Populate Activity tab (filtered to this workspace only)
+      const actSumEl = document.getElementById("ws-activity-summary");
+      const actSchedEl = document.getElementById("ws-activity-schedules");
+      const actEvEl = document.getElementById("ws-activity-events");
+      if (actSumEl) {{
+        const effM = pObj.effective_model || gModel;
+        const effE = pObj.effective_effort || gEffort;
+        const effP = pObj.permission_preset || "auto";
+        const hbState = pObj.last_state || "idle";
+        const hbAgo = Number(pObj.last_heartbeat_at || 0) > 0 ? fmtAgo(pObj.last_heartbeat_at) : "never";
+        actSumEl.innerHTML = `
+          <div class="stat-grid">
+            <div class="stat"><div class="stat-v" style="font-size:13px;">${{esc(effM)}}</div><div class="stat-l">Model</div></div>
+            <div class="stat"><div class="stat-v" style="font-size:13px;">${{esc(effE)}}</div><div class="stat-l">Effort</div></div>
+            <div class="stat"><div class="stat-v" style="font-size:13px;">${{esc(effP)}}</div><div class="stat-l">Permissions</div></div>
+            <div class="stat"><div class="stat-v" style="font-size:13px;">${{esc(hbState)}}</div><div class="stat-l">Heartbeat (${{esc(hbAgo)}})</div></div>
+          </div>
+          ${{pObj.last_summary ? `<div class="meta muted" style="margin-top:8px;">${{esc(pObj.last_summary)}}</div>` : ""}}
+        `;
+      }}
+      if (actSchedEl) {{
+        const myScheds = ((state.data && state.data.schedules) || []).filter((s) => s.project === proj);
+        actSchedEl.innerHTML = myScheds.length ? myScheds.map((s) => `
+          <div class="card" style="padding:8px 10px;">
+            <div class="meta"><strong>${{esc(s.kind || "cron")}}</strong> · <code>${{esc(s.schedule || "")}}</code> · ${{s.enabled ? '<span class="badge ok">enabled</span>' : '<span class="badge muted">paused</span>'}}</div>
+            <div class="meta muted">${{esc(s.prompt || "")}}</div>
+          </div>
+        `).join("") : '<div class="card muted" style="padding:8px 10px;">No scheduled tasks for this workspace.</div>';
+      }}
+      if (actEvEl) {{
+        const myEvs = ((state.data && state.data.recent_events) || []).filter((e) => e.source_project === proj || e.target === proj);
+        actEvEl.innerHTML = myEvs.length ? myEvs.slice(0, 15).map((e) => `
+          <div class="card" style="padding:8px 10px;">
+            <div class="meta">
+              <span class="badge ${{e.delivered ? "ok" : "err"}}">${{esc(e.event_type)}}</span>
+              <strong>${{esc(e.source_project)}}</strong> &rarr; ${{esc(e.target)}}
+              <span class="muted" style="font-size:11px;">${{esc(fmtTs(e.timestamp))}}</span>
+            </div>
+            <div class="meta muted">${{esc((e.title ? e.title + ": " : "") + (e.summary || ""))}}</div>
+          </div>
+        `).join("") : '<div class="card muted" style="padding:8px 10px;">No events for this workspace yet.</div>';
+      }}
+      setWorkspaceSubTab(subTab);
+    }}
+
+    window.openProjectSettingsModal = async function(projName, subTab = "settings") {{
+      const proj = (projName || state.activeProject || document.getElementById("chat-project-select")?.value || "").trim();
+      if (!proj) return;
+      state.workspaceProject = proj;
+      state.activeProject = proj;
+      state.wsSubTab = subTab || "settings";
+      setHashRoute("workspace", proj);
     }};
 
-    document.getElementById("btn-proj-settings-close")?.addEventListener("click", closeProjectSettingsModal);
-    document.getElementById("btn-proj-settings-done")?.addEventListener("click", closeProjectSettingsModal);
-    document.getElementById("proj-settings-overlay")?.addEventListener("click", (e) => {{
-      if (e.target && e.target.id === "proj-settings-overlay") closeProjectSettingsModal();
+    for (const btn of document.querySelectorAll("#ws-subtabs .seg-tab")) {{
+      btn.addEventListener("click", () => {{
+        const t = btn.dataset.wstab;
+        const proj = state.workspaceProject || state.activeProject || "";
+        if (t === "files") {{
+          if (proj) state.activeProject = proj;
+          state.filesPath = "";
+          setHashRoute("files", proj);
+          return;
+        }}
+        setWorkspaceSubTab(t);
+      }});
+    }}
+    document.getElementById("btn-ws-open-chat")?.addEventListener("click", () => {{
+      setHashRoute("chat", state.workspaceProject || state.activeProject || "");
     }});
     document.getElementById("proj-settings-model")?.addEventListener("change", (e) => {{
-      const proj = document.getElementById("proj-settings-overlay")?.dataset.project || state.activeProject || "";
+      const proj = state.workspaceProject || state.activeProject || "";
       const val = e.target.value || "";
       updateSessionSettings({{ project: proj, model: val }}, val ? `${{proj}} model: ${{val}}` : `${{proj}} model: inherit global`);
     }});
     document.getElementById("proj-settings-effort")?.addEventListener("change", (e) => {{
-      const proj = document.getElementById("proj-settings-overlay")?.dataset.project || state.activeProject || "";
+      const proj = state.workspaceProject || state.activeProject || "";
       const val = e.target.value || "";
       updateSessionSettings({{ project: proj, effort: val }}, val ? `${{proj}} effort: ${{val}}` : `${{proj}} effort: inherit global`);
     }});
     document.getElementById("proj-settings-perm")?.addEventListener("change", (e) => {{
-      const proj = document.getElementById("proj-settings-overlay")?.dataset.project || state.activeProject || "";
+      const proj = state.workspaceProject || state.activeProject || "";
       const val = e.target.value || "auto";
       updateSessionSettings({{ project: proj, permission_preset: val }}, `${{proj}} permissions: ${{val}}`);
     }});
     document.getElementById("btn-proj-settings-reset")?.addEventListener("click", async () => {{
-      const proj = document.getElementById("proj-settings-overlay")?.dataset.project || state.activeProject || "";
+      const proj = state.workspaceProject || state.activeProject || "";
       if (!proj) return;
       if (!window.confirm(`Reset conversation context for "${{proj}}"? (Chat history stays preserved in DB.)`)) return;
       try {{
@@ -3469,9 +3560,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           method: "POST",
           body: JSON.stringify({{ project: proj }}),
         }});
-        closeProjectSettingsModal();
         toast(`Reset conversation for ${{proj}}`);
         await refreshState();
+        setHashRoute("chat", proj);
       }} catch (err) {{
         if (err.message !== "Authentication required") toast(err.message);
       }}
