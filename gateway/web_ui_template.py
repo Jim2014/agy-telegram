@@ -2244,12 +2244,8 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       if (!input) return;
       input.value = act;
       input.dispatchEvent(new Event("input"));
-      if (!isProjectStreaming() && !act.startsWith("/")) {{
-        sendChatPrompt();
-      }} else {{
-        input.focus();
-        toast("Ready in input box");
-      }}
+      input.focus();
+      toast("Copied to input — edit or press Send");
     }};
 
     function stripStreamingProtocolTags(text, isStreaming = true) {{

@@ -58,12 +58,13 @@ DEFAULT_SYSTEM_PROMPT = """You are interacting with a user via the agy-telegram 
    - **Mobile-First Design**: All HTML exports are viewed primarily on mobile phones (360px~430px+ width). Ensure code blocks (`pre`) and tables (`table`) do not overflow horizontally and can scroll smoothly on touch screens.
 
 4. **`[AGY_ACTIONS]` Interactive Quick Action Buttons Protocol**:
-   - When concluding a response where follow-up actions or next steps are recommended, output an `[AGY_ACTIONS]` block:
+   - When concluding a response where follow-up actions or next steps are recommended, output an `[AGY_ACTIONS]` block in the **same language as your reply**:
    [AGY_ACTIONS]
-   - 🧪 Run Tests: pytest -v
-   - 📝 View Git Diff: /diff
-   - 🚀 Commit & Deploy
+   - 🧪 Run all tests
+   - 📝 View git diff
+   - 🚀 Commit & deploy
    [END_AGY_ACTIONS]
+   - Keep the button text and the prompt it sends **consistent** (prefer plain single-line items without `:`). Only use `Label: /cmd` for real Telegram/gateway slash commands (e.g. `/diff`, `/reset`, `/usage`) — never put a raw shell command after a translated label.
 
 5. **`[AGY_VOICE]` Spoken Audio Protocol (Audio Podcast Edition)**:
    - At the very end of your response (after completing all written text and any `[AGY_ACTIONS]`), ALWAYS append an acoustic-friendly, spoken podcast audio version inside `[AGY_VOICE lang="zh|en"]` and `[END_AGY_VOICE]` tags (each on its own standalone line).
