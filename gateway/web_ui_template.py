@@ -2331,11 +2331,11 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           document.getElementById("chat-project-select").value = state.activeProject;
         }}
         const chatBox = document.getElementById("chat-messages");
-        if (isProjectStreaming(curProj) && chatBox && chatBox.children.length > 0) {{
+        if (isProjectStreaming(curProj) && chatBox && chatBox.dataset.project === curProj && chatBox.children.length > 0) {{
           syncChatComposerControls(curProj);
           autoScrollChat(chatBox, true);
         }} else {{
-          loadChatHistory();
+          loadChatHistory(curProj);
         }}
       }} else if (tab === "files") {{
         const wrap = document.getElementById("files-browser-wrap");
@@ -3020,6 +3020,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       if (isProjectStreaming(turnProj) || (state.activeProject && turnProj !== state.activeProject)) return;
       const box = document.getElementById("chat-messages");
       if (!box) return;
+      if (box.dataset.project && box.dataset.project !== turnProj) return;
       const emptyCard = box.querySelector(".card.muted");
       if (emptyCard) emptyCard.remove();
 
@@ -3100,6 +3101,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         if (state.activeProject && proj !== state.activeProject) return;
         clearActiveTurnUi();
         const box = document.getElementById("chat-messages");
+        box.dataset.project = proj;
         const msgs = res.messages || [];
         const keepStick = chatScrollState.stick;
         const keepTop = box.scrollTop;
@@ -3247,6 +3249,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       syncChatComposerControls(proj);
 
       const box = document.getElementById("chat-messages");
+      box.dataset.project = proj;
       const emptyCard = box.querySelector(".card.muted");
       if (emptyCard) emptyCard.remove();
 
@@ -3310,7 +3313,7 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
         if (!accText) {{
           sText.innerHTML = '<span class="muted">Steered before output started — see new reply below.</span>';
         }}
-        if (state.activeProject === proj) {{
+        if (state.activeProject === proj && box.dataset.project === proj) {{
           _appendSteerBubble(box, steerInst, steerSrc || "web");
         }}
         const nextBubble = document.createElement("div");
@@ -3326,7 +3329,9 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
           </div>
           <div class="msg-body"><span class="muted">Continuing with steered instruction...</span></div>
         `;
-        box.appendChild(nextBubble);
+        if (state.activeProject === proj && box.dataset.project === proj) {{
+          box.appendChild(nextBubble);
+        }}
         liveBubble = nextBubble;
         sStat = liveBubble.querySelector(".live-stat");
         sToolPanel = liveBubble.querySelector(".tool-panel");
@@ -4120,6 +4125,12 @@ def render_web_ui_spa(auth_required: bool = True) -> str:
       state.filesPath = "";
       clearActiveTurnUi();
       updateActiveProjectAppLink();
+      syncChatComposerControls(val);
+      const _chatBox = document.getElementById("chat-messages");
+      if (_chatBox && _chatBox.dataset.project !== val) {{
+        _chatBox.innerHTML = '<div class="card muted">Loading conversation...</div>';
+        _chatBox.dataset.project = val;
+      }}
       try {{
         await apiFetch(`/api/projects/${{encodeURIComponent(val)}}/open`, {{ method: "POST", body: "{{}}" }});
       }} catch (err) {{ /* non-fatal */ }}
