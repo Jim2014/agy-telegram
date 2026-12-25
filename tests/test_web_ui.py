@@ -1401,3 +1401,48 @@ async def test_web_ui_chat_reset_targets_selected_project(web_bot, tmp_path):
         assert sess.projects["proj1"]["conversation_id"] == "conv-proj1-222"
     finally:
         await web_bot.web_ui.stop()
+
+
+@pytest.mark.asyncio
+async def test_web_ui_preview_toolbar_has_download_and_close(web_bot, tmp_path):
+    proj_dir = tmp_path / "model3d"
+    proj_dir.mkdir()
+    sample_html = proj_dir / "viewer.html"
+    sample_html.write_text("<!DOCTYPE html><html><body><h1>3D Viewer</h1></body></html>", encoding="utf-8")
+    web_bot.core.create_project(100, "model3d", str(proj_dir))
+
+    art_dir = web_bot.web_ui._artifacts_dir()
+    art_dir.mkdir(parents=True, exist_ok=True)
+    report_html = art_dir / "report_3d.html"
+    report_html.write_text("<!DOCTYPE html><html><body><h1>Report</h1></body></html>", encoding="utf-8")
+
+    port = await web_bot.web_ui.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+            async with client.post(f"{base_url}/api/auth", json={"token": "test-secret-token"}) as resp:
+                assert resp.status == 200
+
+            # 1. File preview has both non-overlapping Download and Close buttons
+            async with client.get(f"{base_url}/api/files/view?project=model3d&path=viewer.html") as resp:
+                assert resp.status == 200
+                body = await resp.text()
+                assert 'id="agy-preview-controls"' in body
+                assert 'id="agy-preview-download-btn"' in body
+                assert 'id="agy-preview-close-btn"' in body
+                assert "download=1" in body
+
+            # 2. Report preview has both Download and Close buttons, and ?download=1 returns attachment
+            async with client.get(f"{base_url}/reports/report_3d.html") as resp:
+                assert resp.status == 200
+                rbody = await resp.text()
+                assert 'id="agy-preview-controls"' in rbody
+                assert 'id="agy-preview-download-btn"' in rbody
+                assert 'id="agy-preview-close-btn"' in rbody
+                assert "/reports/report_3d.html?download=1" in rbody
+
+            async with client.get(f"{base_url}/reports/report_3d.html?download=1") as resp:
+                assert resp.status == 200
+                assert "attachment" in resp.headers.get("Content-Disposition", "")
+    finally:
+        await web_bot.web_ui.stop()

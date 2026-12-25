@@ -1126,8 +1126,21 @@ class WebUIServer:
             return web.Response(status=403, text="Forbidden")
         if not target.is_file():
             return web.Response(status=404, text="Report not found")
+        if request.query.get("download", "").strip() in ("1", "true", "yes"):
+            safe_name = target.name.replace('"', "")
+            return web.FileResponse(
+                target,
+                headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+            )
+        raw_html = target.read_text(encoding="utf-8", errors="replace")
+        dl_url = f"/reports/{quote(target.name, safe='')}?download=1"
         resp = web.Response(
-            text=target.read_text(encoding="utf-8", errors="replace"),
+            text=self._inject_preview_close_button(
+                raw_html,
+                fallback_url="/#/reports",
+                download_url=dl_url,
+                download_filename=target.name,
+            ),
             content_type="text/html",
             charset="utf-8",
         )
@@ -1702,20 +1715,40 @@ class WebUIServer:
         })
 
     @staticmethod
-    def _inject_preview_close_button(html_doc: str, fallback_url: str = "/") -> str:
-        """Inject a compact fixed top-right Close button into preview HTML pages (mobile/iOS-friendly)."""
+    def _inject_preview_close_button(
+        html_doc: str,
+        fallback_url: str = "/",
+        download_url: str = "",
+        download_filename: str = "",
+    ) -> str:
+        """Inject a non-overlapping fixed top-right Download + Close toolbar into preview HTML pages."""
         if "agy-preview-close-btn" in html_doc:
             return html_doc
         safe_url = fallback_url.replace('"', "&quot;").replace("'", "&#39;")
+        pill_style = (
+            "display:inline-flex;align-items:center;gap:4px;padding:6px 12px;border-radius:999px;"
+            "border:1px solid rgba(148,163,184,0.45);background:rgba(15,23,42,0.82);color:#f8fafc;"
+            "font:600 13px/1 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;cursor:pointer;"
+            "box-shadow:0 4px 12px rgba(0,0,0,0.28);backdrop-filter:blur(6px);text-decoration:none;white-space:nowrap;"
+        )
+        dl_html = ""
+        if download_url:
+            safe_dl = download_url.replace('"', "&quot;").replace("'", "&#39;")
+            safe_fn = download_filename.replace('"', "").replace("'", "")
+            dl_attr = f' download="{safe_fn}"' if safe_fn else " download"
+            dl_html = (
+                f'<a id="agy-preview-download-btn" href="{safe_dl}"{dl_attr} '
+                f'aria-label="Download file" style="{pill_style}">⬇ Download</a>'
+            )
         snippet = (
-            '<button id="agy-preview-close-btn" type="button" aria-label="Close preview" '
+            '<div id="agy-preview-controls" '
             'style="position:fixed;top:calc(10px + env(safe-area-inset-top,0px));right:12px;z-index:99999;'
-            'display:inline-flex;align-items:center;gap:4px;padding:6px 12px;border-radius:999px;'
-            'border:1px solid rgba(148,163,184,0.45);background:rgba(15,23,42,0.82);color:#f8fafc;'
-            'font:600 13px/1 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;cursor:pointer;'
-            'box-shadow:0 4px 12px rgba(0,0,0,0.28);backdrop-filter:blur(6px);" '
+            'display:inline-flex;align-items:center;gap:6px;max-width:calc(100vw - 24px);">'
+            f'{dl_html}'
+            f'<button id="agy-preview-close-btn" type="button" aria-label="Close preview" style="{pill_style}" '
             f'onclick="window.close();setTimeout(function(){{if(history.length>1){{history.back();}}else{{location.href=\'{safe_url}\';}}}},80);">'
             '✕ Close</button>'
+            '</div>'
         )
         lower = html_doc.lower()
         idx = lower.rfind("</body>")
@@ -1741,16 +1774,22 @@ class WebUIServer:
             return web.Response(status=404, text="File not found")
 
         eff_proj = proj or proj_root.name
+        rel_norm = target.relative_to(proj_root).as_posix()
         fallback_url = f"/#/workspace/{quote(eff_proj, safe='')}"
+        download_url = f"/api/files/raw?project={quote(eff_proj, safe='')}&path={quote(rel_norm, safe='/')}&download=1"
         if target.suffix.lower() in (".html", ".htm"):
             raw_html = target.read_text(encoding="utf-8", errors="replace")
             return web.Response(
-                text=self._inject_preview_close_button(raw_html, fallback_url=fallback_url),
+                text=self._inject_preview_close_button(
+                    raw_html,
+                    fallback_url=fallback_url,
+                    download_url=download_url,
+                    download_filename=target.name,
+                ),
                 content_type="text/html",
                 charset="utf-8",
             )
 
-        rel_norm = target.relative_to(proj_root).as_posix()
         converted, html_doc, _ = render_file_to_html(target, project_name=eff_proj, rel_path=rel_norm)
         if not converted:
             raw_url = f"/api/files/raw?project={quote(eff_proj, safe='')}&path={quote(rel_norm, safe='/')}"
@@ -1761,7 +1800,12 @@ class WebUIServer:
                 lan_url=raw_url,
             )
         return web.Response(
-            text=self._inject_preview_close_button(html_doc, fallback_url=fallback_url),
+            text=self._inject_preview_close_button(
+                html_doc,
+                fallback_url=fallback_url,
+                download_url=download_url,
+                download_filename=target.name,
+            ),
             content_type="text/html",
             charset="utf-8",
         )
@@ -1977,13 +2021,19 @@ class WebUIServer:
 
         eff_proj = proj or "artifacts"
         fallback_url = "/#/skills"
+        download_url = f"/api/artifacts/raw/{item['key']}?project={quote(proj, safe='')}&download=1"
         if target.suffix.lower() in (".html", ".htm"):
             raw_html = target.read_text(encoding="utf-8", errors="replace")
             return web.Response(
-                text=self._inject_preview_close_button(raw_html, fallback_url=fallback_url),
+                text=self._inject_preview_close_button(
+                    raw_html,
+                    fallback_url=fallback_url,
+                    download_url=download_url,
+                    download_filename=target.name,
+                ),
                 content_type="text/html",
                 charset="utf-8",
-                headers={"Content-Security-Policy": "sandbox allow-scripts allow-popups"},
+                headers={"Content-Security-Policy": "sandbox allow-scripts allow-popups allow-downloads"},
             )
 
         converted, html_doc, _ = render_file_to_html(target, project_name=eff_proj, rel_path=target.name)
@@ -1996,7 +2046,12 @@ class WebUIServer:
                 lan_url=raw_url,
             )
         return web.Response(
-            text=self._inject_preview_close_button(html_doc, fallback_url=fallback_url),
+            text=self._inject_preview_close_button(
+                html_doc,
+                fallback_url=fallback_url,
+                download_url=download_url,
+                download_filename=target.name,
+            ),
             content_type="text/html",
             charset="utf-8",
         )
